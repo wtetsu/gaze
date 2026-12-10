@@ -112,22 +112,25 @@ func TestRename(t *testing.T) {
 	if err != nil {
 		t.Fatal()
 	}
+	// Use commands that start and exit quickly instead of python/ruby,
+	// so that the result does not depend on the startup time of the interpreters on the CI runner.
+	c.Commands = []config.Command{
+		{Ext: ".py", Cmd: quickCommand(t, "py")},
+		{Ext: ".rb", Cmd: quickCommand(t, "rb")},
+	}
 	go gazer.Run(c, 10*1000, false)
 	if gazer.InvokeCount() != 0 {
 		t.Fatal()
 	}
 
-	for i := 0; i < 20; i++ {
-		if gazer.InvokeCount() >= 10 {
-			break
-		}
-
+	deadline := time.Now().Add(10 * time.Second)
+	for gazer.InvokeCount() < 10 && time.Now().Before(deadline) {
 		os.Rename(py1, py2)
 		os.Rename(rb1, rb2)
 
 		time.Sleep(50 * time.Millisecond)
 
-		touch(py1)
+		touch(py2)
 		os.Rename(py2, py1)
 		touch(rb2)
 		os.Rename(rb2, rb1)
@@ -136,8 +139,19 @@ func TestRename(t *testing.T) {
 	}
 
 	if gazer.InvokeCount() < 10 {
-		t.Fatal()
+		t.Fatalf("count:%d", gazer.InvokeCount())
 	}
+}
+
+// quickCommand returns a command that starts and exits quickly on every OS:
+// the test binary itself, running no tests.
+// tag makes the command string unique so that each command has its own queue.
+func quickCommand(t *testing.T, tag string) string {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(`"%s" -test.run=NoSuchTest_%s`, filepath.ToSlash(exe), tag)
 }
 
 func TestRestart(t *testing.T) {

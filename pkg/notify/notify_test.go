@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -432,22 +433,39 @@ func TestDelete(t *testing.T) {
 
 	notify.PendingPeriod(10)
 
-	count := 0
+	// The parent directories (e.g. /tmp) are watched as well, so files created there
+	// by tests of other packages running in parallel also produce events.
+	// Count only the events for the files of this test.
+	ownDirs := []string{filepath.Dir(rb1), filepath.Dir(rb2), filepath.Dir(py1), filepath.Dir(py2)}
+	isOwnFile := func(name string) bool {
+		for _, dir := range ownDirs {
+			if filepath.Dir(name) == dir {
+				return true
+			}
+		}
+		return false
+	}
+
+	var count atomic.Int32
 	go func() {
 		for {
 			select {
-			case _, ok := <-notify.Events:
+			case e, ok := <-notify.Events:
 				if !ok {
 					continue
 				}
-				count++
+				if !isOwnFile(e.Name) {
+					log.Println("ignored:", e.Name)
+					continue
+				}
+				count.Add(1)
 
 			case err, ok := <-notify.Errors:
 				if !ok {
 					continue
 				}
 				log.Println("error:", err)
-				count++
+				count.Add(1)
 			}
 		}
 	}()
@@ -459,8 +477,8 @@ func TestDelete(t *testing.T) {
 
 	time.Sleep(20 * time.Millisecond)
 
-	if count != 0 {
-		t.Fatalf("count:%d", count)
+	if c := count.Load(); c != 0 {
+		t.Fatalf("count:%d", c)
 	}
 
 	notify.Close()
