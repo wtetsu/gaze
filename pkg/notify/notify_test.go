@@ -7,6 +7,8 @@
 package notify
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,7 +28,7 @@ import (
 func TestUtilFunctions(t *testing.T) {
 	logger.Level(logger.VERBOSE)
 
-	tmpDir := createTempDir()
+	tmpDir := createTempDir(t)
 
 	if tmpDir == "" {
 		t.Fatal("Temp files error")
@@ -83,7 +86,7 @@ func TestUtilFunctions(t *testing.T) {
 }
 
 func TestFindRealDirectory(t *testing.T) {
-	tmpDir := createTempDir()
+	tmpDir := createTempDir(t)
 
 	if tmpDir == "" {
 		t.Fatal("Temp files error")
@@ -130,7 +133,7 @@ func TestFindRealDirectory(t *testing.T) {
 }
 
 func TestTooManyDirectories(t *testing.T) {
-	tmpDir := createTempDir()
+	tmpDir := createTempDir(t)
 
 	if tmpDir == "" {
 		t.Fatal("Temp files error")
@@ -144,17 +147,23 @@ func TestTooManyDirectories(t *testing.T) {
 		}
 	}
 
-	os.Chdir(tmpDir)
+	t.Chdir(tmpDir)
+
+	newNotify := func(maxWatchDirs int) error {
+		n, err := New([]string{"**"}, maxWatchDirs)
+		if n != nil {
+			closeOnCleanup(t, n)
+		}
+		return err
+	}
 
 	// Safe
-	_, err := New([]string{"**"}, 100)
-	if err != nil {
+	if err := newNotify(100); err != nil {
 		t.Fatal("Temp files error:" + err.Error())
 	}
 
 	// Out
-	_, err = New([]string{"**"}, 99)
-	if err == nil {
+	if err := newNotify(99); err == nil {
 		t.Fatal("Temp files error")
 	}
 
@@ -163,14 +172,12 @@ func TestTooManyDirectories(t *testing.T) {
 	os.MkdirAll(path, os.ModePerm)
 
 	// Safe
-	_, err = New([]string{"**"}, 103)
-	if err != nil {
+	if err := newNotify(103); err != nil {
 		t.Fatal("Temp files error")
 	}
 
 	// Out
-	_, err = New([]string{"**"}, 102)
-	if err == nil {
+	if err := newNotify(102); err == nil {
 		t.Fatal("Temp files error")
 	}
 }
@@ -297,8 +304,8 @@ func TestParsePathPattern(t *testing.T) {
 func TestUpdate(t *testing.T) {
 	logger.Level(logger.VERBOSE)
 
-	rb := createTempFile("*.rb", `puts "Hello from Ruby`)
-	py := createTempFile("*.py", `print("Hello from Python")`)
+	rb := createTempFile(t, "*.rb", `puts "Hello from Ruby`)
+	py := createTempFile(t, "*.py", `print("Hello from Python")`)
 
 	if rb == "" || py == "" {
 		t.Fatal("Temp files error")
@@ -310,39 +317,22 @@ func TestUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal()
 	}
+	closeOnCleanup(t, notify)
 
 	notify.PendingPeriod(10)
 
-	count := 0
-	go func() {
-		for {
-			select {
-			case _, ok := <-notify.Events:
-				if !ok {
-					continue
-				}
-				count++
-
-			case err, ok := <-notify.Errors:
-				if !ok {
-					continue
-				}
-				log.Println("error:", err)
-				count++
-			}
-		}
-	}()
+	count := countEvents(notify, nil)
 
 	for i := 0; i < 50; i++ {
 		touch(py)
 		touch(rb)
-		if count >= 2 {
+		if count.Load() >= 2 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if count < 2 {
-		t.Fatalf("count:%d", count)
+	if c := count.Load(); c < 2 {
+		t.Fatalf("count:%d", c)
 	}
 
 	notify.Close()
@@ -352,40 +342,21 @@ func TestUpdate(t *testing.T) {
 func TestCreateAndMove(t *testing.T) {
 	logger.Level(logger.VERBOSE)
 
-	tmpDir := createTempDir()
+	tmpDir := createTempDir(t)
 
 	if tmpDir == "" {
 		t.Fatal("Temp files error")
 	}
 
 	notify, err := New([]string{tmpDir}, 100)
-	notify.regardRenameAsModPeriod = 10000
-	notify.detectCreate = true
 	if err != nil {
 		t.Fatal()
 	}
+	closeOnCleanup(t, notify)
 
 	notify.PendingPeriod(10)
 
-	count := 0
-	go func() {
-		for {
-			select {
-			case _, ok := <-notify.Events:
-				if !ok {
-					continue
-				}
-				count++
-
-			case err, ok := <-notify.Errors:
-				if !ok {
-					continue
-				}
-				log.Println("error:", err)
-				count++
-			}
-		}
-	}()
+	count := countEvents(notify, nil)
 
 	for i := 0; i < 50; i++ {
 		rb := createTempFileWithDir(tmpDir, "*.tmp", `puts "Hello from Ruby`)
@@ -393,14 +364,14 @@ func TestCreateAndMove(t *testing.T) {
 		py := createTempFileWithDir(tmpDir, "*.tmp", `print("Hello from Python")`)
 		os.Rename(py, py+".py")
 
-		if count >= 4 {
+		if count.Load() >= 4 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	if count < 4 {
-		t.Fatalf("count:%d", count)
+	if c := count.Load(); c < 4 {
+		t.Fatalf("count:%d", c)
 	}
 
 	notify.Close()
@@ -410,10 +381,10 @@ func TestCreateAndMove(t *testing.T) {
 func TestDelete(t *testing.T) {
 	logger.Level(logger.VERBOSE)
 
-	rb1 := createTempFile("*.rb", `puts "Hello from Ruby`)
-	rb2 := createTempFile("*.rb", `puts "Hello from Ruby`)
-	py1 := createTempFile("*.py", `print("Hello from Python")`)
-	py2 := createTempFile("*.py", `print("Hello from Python")`)
+	rb1 := createTempFile(t, "*.rb", `puts "Hello from Ruby`)
+	rb2 := createTempFile(t, "*.rb", `puts "Hello from Ruby`)
+	py1 := createTempFile(t, "*.py", `print("Hello from Python")`)
+	py2 := createTempFile(t, "*.py", `print("Hello from Python")`)
 
 	if rb1 == "" || rb2 == "" || py1 == "" || py2 == "" {
 		t.Fatal("Temp files error")
@@ -430,6 +401,7 @@ func TestDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal()
 	}
+	closeOnCleanup(t, notify)
 
 	notify.PendingPeriod(10)
 
@@ -446,29 +418,7 @@ func TestDelete(t *testing.T) {
 		return false
 	}
 
-	var count atomic.Int32
-	go func() {
-		for {
-			select {
-			case e, ok := <-notify.Events:
-				if !ok {
-					continue
-				}
-				if !isOwnFile(e.Name) {
-					log.Println("ignored:", e.Name)
-					continue
-				}
-				count.Add(1)
-
-			case err, ok := <-notify.Errors:
-				if !ok {
-					continue
-				}
-				log.Println("error:", err)
-				count.Add(1)
-			}
-		}
-	}()
+	count := countEvents(notify, isOwnFile)
 
 	os.Remove(rb1)
 	os.Remove(rb2)
@@ -485,79 +435,14 @@ func TestDelete(t *testing.T) {
 	notify.Close()
 }
 
-func TestQueue(t *testing.T) {
-	logger.Level(logger.VERBOSE)
-
-	rb := createTempFile("*.rb", `puts "Hello from Ruby`)
-	py := createTempFile("*.py", `print("Hello from Python")`)
-
-	if rb == "" || py == "" {
-		t.Fatal("Temp files error")
-	}
-
-	rbCommand := fmt.Sprintf(`ruby "%s"`, rb)
-	pyCommand := fmt.Sprintf(`python "%s"`, py)
-
-	patterns := []string{filepath.Dir(rb) + "/*.rb", filepath.Dir(rb) + "/*.py"}
-
-	notify, err := New(patterns, 100)
-	if err != nil {
-		t.Fatal()
-	}
-
-	notify.PendingPeriod(10)
-
-	count := 0
-	go func() {
-		for {
-			select {
-			case _, ok := <-notify.Events:
-				if !ok {
-					continue
-				}
-				count++
-
-			case err, ok := <-notify.Errors:
-				if !ok {
-					continue
-				}
-				log.Println("error:", err)
-				count++
-			}
-		}
-	}()
-
-	notify.Requeue(Event{rbCommand, 3})
-	notify.Requeue(Event{pyCommand, 4})
-	notify.Requeue(Event{rbCommand, 5})
-	notify.Requeue(Event{pyCommand, 6})
-	for i := 0; i < 50; i++ {
-		// touch(py)
-		// touch(rb)
-		if count >= 2 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if count < 2 {
-		t.Fatalf("count:%d", count)
-	}
-
-	notify.Close()
-	notify.Close()
+// createTempDir returns a new directory, which is removed when the test ends.
+func createTempDir(t *testing.T) string {
+	return t.TempDir()
 }
 
-func createTempDir() string {
-	dirpath, err := os.MkdirTemp("", "_gaze")
-	if err != nil {
-		return ""
-	}
-	return dirpath
-}
-
-func createTempFile(pattern string, content string) string {
-	dirpath := createTempDir()
-	return createTempFileWithDir(dirpath, pattern, content)
+// createTempFile creates a file in a new directory, which is removed when the test ends.
+func createTempFile(t *testing.T, pattern string, content string) string {
+	return createTempFileWithDir(createTempDir(t), pattern, content)
 }
 
 func createTempFileWithDir(dirpath string, pattern string, content string) string {
@@ -582,7 +467,7 @@ func touch(fileName string) {
 
 func TestShouldExecute(t *testing.T) {
 	// create a temporary file to test with
-	tmpFile := createTempFile("test-*.txt", "content")
+	tmpFile := createTempFile(t, "test-*.txt", "content")
 	if tmpFile == "" {
 		t.Fatal("failed to create temp file")
 	}
@@ -591,10 +476,10 @@ func TestShouldExecute(t *testing.T) {
 	// Create a dummy Notify instance with minimal fields for testing
 	n := &Notify{
 		times:                   make(map[string]int64),
-		pendingPeriod:           10,   // in ms
 		regardRenameAsModPeriod: 1000, // in ms
 		detectCreate:            true,
 	}
+	n.PendingPeriod(10) // in ms
 
 	// Test 1: Valid Write event.
 	// Set lastExecutionTime to 0 so the elapsed time (file mod time - 0) is large.
@@ -669,4 +554,582 @@ func TestShouldExecute(t *testing.T) {
 	if n.shouldExecute(invalidName, eventInvalidChar) {
 		t.Fatalf("shouldExecute returned true for a file with unsupported characters")
 	}
+}
+
+// A watcher error must not stop event delivery, even when nobody reads Errors.
+func TestWatcherErrorDoesNotStopEvents(t *testing.T) {
+	f := newFakeWatcher(50)
+	n, dir := newFakeNotify(t, f, "*.py")
+	py := filepath.Join(dir, "a.py")
+
+	captureStderr(t, func() {
+		// More errors than Errors can hold: forwarding them must never block.
+		for i := 0; i < errorBufferSize+2; i++ {
+			f.emitError(fmt.Errorf("error %d", i+1))
+		}
+		f.emit(fsnotify.Event{Name: py, Op: fsnotify.Write})
+		receiveEvent(t, n, py)
+	})
+}
+
+// Watcher errors must reach a reader of Errors in order, even when the reader is not waiting at that moment.
+func TestWatcherErrorIsForwarded(t *testing.T) {
+	f := newFakeWatcher(50)
+	n, _ := newFakeNotify(t, f, "*.py")
+
+	captureStderr(t, func() {
+		for i := 1; i <= 3; i++ {
+			f.emitError(fmt.Errorf("error %d", i))
+		}
+		for i := 1; i <= 3; i++ {
+			want := fmt.Sprintf("error %d", i)
+			select {
+			case err := <-n.Errors:
+				if err.Error() != want {
+					t.Fatalf("got %q, want %q", err, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%q was not forwarded to Errors", want)
+			}
+		}
+	})
+}
+
+// Close() must stop wait() and return, without reporting the stop as unexpected.
+func TestWaitReturnsAfterClose(t *testing.T) {
+	f := newFakeWatcher(50)
+	n, _ := newFakeNotify(t, f, "*.py")
+
+	stderr := captureStderr(t, func() {
+		closeWithin(t, n, 2*time.Second)
+	})
+	if strings.Contains(stderr, "stopped unexpectedly") {
+		t.Errorf("a normal Close() was reported as unexpected: %q", stderr)
+	}
+	if f.overlapped() {
+		t.Error("watcher calls overlapped")
+	}
+}
+
+// Close() must stop wait() even while wait() is blocked sending an event that nobody reads.
+func TestCloseWithUnreadEvent(t *testing.T) {
+	f := newFakeWatcher(50)
+	n, dir := newFakeNotify(t, f, "*.py")
+
+	captureStderr(t, func() {
+		f.emit(fsnotify.Event{Name: filepath.Join(dir, "a.py"), Op: fsnotify.Write})
+		waitUntilBlocked(t, f)
+		closeWithin(t, n, 2*time.Second)
+	})
+}
+
+// Adding a watch for a new directory must not wait for someone to read Events. On Windows, fsnotify
+// answers Add only after it has sent the events before it, and its event buffer holds 50.
+func TestAddWhileEventsPileUp(t *testing.T) {
+	f := newFakeWatcher(2)
+	n, dir := newFakeNotify(t, f, filepath.Join("**", "*.py"))
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// More events than the buffer holds come right after the directory's Create. They are for files
+	// that do not exist, so wait() does not deliver them and nobody needs to read n.Events.
+	events := []fsnotify.Event{{Name: sub, Op: fsnotify.Create}}
+	for i := 0; i < 10; i++ {
+		events = append(events, fsnotify.Event{Name: filepath.Join(dir, fmt.Sprintf("gone%d.py", i)), Op: fsnotify.Write})
+	}
+	f.emit(events...)
+
+	waitForAdd(t, f, sub)
+	closeWithin(t, n, 2*time.Second)
+}
+
+// Starting must not hang when files change while the first watches are being added: nobody can read
+// n.Events before New returns. The events must still be delivered afterwards, in order.
+func TestStartWhileEventsPileUp(t *testing.T) {
+	f := newFakeWatcher(2)
+	dir := t.TempDir()
+	var files []string
+	var events []fsnotify.Event
+	for i := 0; i < 5; i++ {
+		file := filepath.Join(dir, fmt.Sprintf("f%d.py", i))
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+		events = append(events, fsnotify.Event{Name: file, Op: fsnotify.Write})
+	}
+	f.emit(events...)
+
+	n := startWithin(t, f, []string{dir, t.TempDir()}, findCandidatesDirectories([]string{filepath.Join(dir, "*.py")}))
+	for _, want := range files {
+		receiveEvent(t, n, want)
+	}
+}
+
+// Close() while a watch is being added must wait for that Add, never call the watcher at the same
+// time, and add no more watches afterwards.
+func TestCloseWhileAdding(t *testing.T) {
+	f := newFakeWatcher(50)
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a")
+	if err := os.MkdirAll(filepath.Join(a, "b", "c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	f.addGates[a] = gate
+	n := startWithin(t, f, []string{dir}, findCandidatesDirectories([]string{filepath.Join(dir, "**", "*.py")}))
+
+	f.emit(fsnotify.Event{Name: a, Op: fsnotify.Create})
+	waitForCall(t, f, "Add "+a)
+
+	closed := make(chan struct{})
+	go func() {
+		n.Close()
+		close(closed)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for !n.stopped() {
+		if time.Now().After(deadline) {
+			t.Fatal("Close() did not start stopping")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(gate)
+
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close() did not return")
+	}
+	if got, want := f.addedDirs(), []string{dir, a}; !reflect.DeepEqual(got, want) {
+		t.Errorf("added %v, want %v", got, want)
+	}
+	if f.overlapped() {
+		t.Error("watcher calls overlapped")
+	}
+}
+
+// An error reported while a watch is being added must still be forwarded, without waiting for the Add.
+func TestErrorWhileAdding(t *testing.T) {
+	f := newFakeWatcher(50)
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a")
+	if err := os.Mkdir(a, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	f.addGates[a] = gate
+	defer close(gate)
+	n := startWithin(t, f, []string{dir}, findCandidatesDirectories([]string{filepath.Join(dir, "**", "*.py")}))
+
+	captureStderr(t, func() {
+		f.emit(fsnotify.Event{Name: a, Op: fsnotify.Create})
+		waitForCall(t, f, "Add "+a)
+		f.emitError(errors.New("during add"))
+		select {
+		case err := <-n.Errors:
+			if err.Error() != "during add" {
+				t.Fatalf("got %q", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the error was not forwarded while the Add was in progress")
+		}
+	})
+}
+
+// Errors of one kind that come in a burst must be logged once, with the number not shown added to
+// the next one. Every error must still be forwarded to Errors.
+func TestRepeatedErrorsAreThrottled(t *testing.T) {
+	f := newFakeWatcher(50)
+	n, _ := newFakeNotify(t, f, "*.py")
+	// wait() reads this only after it takes an error, which comes after this write through channels.
+	n.errorLogInterval = 300 * time.Millisecond
+
+	emit := func(errs ...error) {
+		for _, err := range errs {
+			f.emitError(err)
+		}
+		for range errs {
+			select {
+			case <-n.Errors:
+			case <-time.After(3 * time.Second):
+				t.Fatal("an error was not forwarded")
+			}
+		}
+	}
+	stderr := captureStderr(t, func() {
+		emit(errors.New("e0"), errors.New("e1"), errors.New("e2"), fsnotify.ErrEventOverflow, fsnotify.ErrEventOverflow)
+		time.Sleep(400 * time.Millisecond)
+		emit(errors.New("e3"))
+	})
+
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	var logged []string
+	for _, line := range lines {
+		if line != "" {
+			logged = append(logged, line)
+		}
+	}
+	if len(logged) != 3 {
+		t.Fatalf("logged %d lines, want 3: %q", len(logged), stderr)
+	}
+	if !strings.Contains(logged[0], "e0") {
+		t.Errorf("first line: %q", logged[0])
+	}
+	if !strings.Contains(logged[1], fsnotify.ErrEventOverflow.Error()) || !strings.Contains(logged[1], "missed") {
+		t.Errorf("overflow line: %q", logged[1])
+	}
+	if !strings.Contains(logged[2], "e3") || !strings.Contains(logged[2], "2 similar errors not shown") {
+		t.Errorf("last line: %q", logged[2])
+	}
+}
+
+// Close() must return even when an Add in progress never does.
+func TestCloseWhileAddHangs(t *testing.T) {
+	f := newFakeWatcher(50)
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a")
+	if err := os.Mkdir(a, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	f.addGates[a] = gate
+	t.Cleanup(func() { close(gate) })
+	n := startWithin(t, f, []string{dir}, findCandidatesDirectories([]string{filepath.Join(dir, "**", "*.py")}))
+	n.closeTimeout = 100 * time.Millisecond
+
+	f.emit(fsnotify.Event{Name: a, Op: fsnotify.Create})
+	waitForCall(t, f, "Add "+a)
+	stderr := captureStderr(t, func() { closeWithin(t, n, 2*time.Second) })
+	if stderr != "" {
+		t.Errorf("giving up was logged as an error: %q", stderr)
+	}
+}
+
+// Every directory that cannot be watched at the start must be logged, so that the user knows.
+func TestStartLogsEveryFailedDir(t *testing.T) {
+	f := newFakeWatcher(50)
+	var dirs []string
+	for i := 0; i < 3; i++ {
+		dir := t.TempDir()
+		dirs = append(dirs, dir)
+		f.addErrors[dir] = errors.New("cannot watch")
+	}
+	var n *Notify
+	stderr := captureStderr(t, func() { n = startWithin(t, f, dirs, nil) })
+	for _, dir := range dirs {
+		if !strings.Contains(stderr, dir) {
+			t.Errorf("%s was not logged: %q", dir, stderr)
+		}
+	}
+	_ = n
+}
+
+// Running out of watches at the start must be logged once with a hint, not once for each directory.
+func TestStartThrottlesWatchLimit(t *testing.T) {
+	f := newFakeWatcher(50)
+	var dirs []string
+	for i := 0; i < 3; i++ {
+		dir := t.TempDir()
+		dirs = append(dirs, dir)
+		f.addErrors[dir] = fmt.Errorf("add: %w", syscall.ENOSPC)
+	}
+	stderr := captureStderr(t, func() { startWithin(t, f, dirs, nil) })
+	if c := strings.Count(stderr, "max_user_watches"); c != 1 {
+		t.Errorf("logged the hint %d times, want once: %q", c, stderr)
+	}
+}
+
+// Close() must return even when the watcher's Close never does (fsnotify can lose its close token).
+func TestCloseGivesUpOnStuckWatcher(t *testing.T) {
+	f := newFakeWatcher(50)
+	f.closeGate = make(chan struct{})
+	t.Cleanup(func() { close(f.closeGate) })
+	n, _ := newFakeNotify(t, f, "*.py")
+	n.closeTimeout = 100 * time.Millisecond
+
+	closeWithin(t, n, 2*time.Second)
+}
+
+// Close() must return promptly while wait() is adding watches for a new directory tree, and must
+// not let wait() use the watcher after it has been closed. This one uses the real fsnotify.
+func TestCloseDuringRecursiveWatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("creates a large directory tree")
+	}
+	logger.Level(logger.NORMAL) // no "gazing at" line for each directory
+
+	root := t.TempDir()
+	watched := filepath.Join(root, "watched")
+	if err := os.Mkdir(watched, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(root, "tree")
+	for i := 0; i < 40; i++ {
+		for j := 0; j < 40; j++ {
+			if err := os.MkdirAll(filepath.Join(tree, fmt.Sprint(i), fmt.Sprint(j)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	n, err := New([]string{filepath.Join(watched, "**", "*.py")}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeOnCleanup(t, n)
+
+	stderr := captureStderr(t, func() {
+		if err := os.Rename(tree, filepath.Join(watched, "tree")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(150 * time.Millisecond) // let wait() start adding watches for the 1,600 directories
+		closeWithin(t, n, 5*time.Second)
+	})
+	if c := strings.Count(stderr, fsnotify.ErrClosed.Error()); c > 0 {
+		t.Errorf("the watcher was used %d times after it had been closed", c)
+	}
+}
+
+// Close() must close Events, so that a reader knows that no more events come, and Err() must be nil.
+func TestEventsClosedAfterClose(t *testing.T) {
+	f := newFakeWatcher(50)
+	n, _ := newFakeNotify(t, f, "*.py")
+
+	closeWithin(t, n, 2*time.Second)
+	select {
+	case _, ok := <-n.Events:
+		if ok {
+			t.Fatal("got an event after Close()")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Events was not closed")
+	}
+	if err := n.Err(); err != nil {
+		t.Errorf("Err() = %v after Close()", err)
+	}
+}
+
+// When the watcher stops without Close(), Events must be closed and Err() must say why, instead of
+// silently watching nothing.
+func TestWatcherStoppedUnexpectedly(t *testing.T) {
+	f := newFakeWatcher(50)
+	n, _ := newFakeNotify(t, f, "*.py")
+
+	f.Close() // the watcher stops on its own, not through n.Close()
+	select {
+	case _, ok := <-n.Events:
+		if ok {
+			t.Fatal("got an event")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Events was not closed after the watcher stopped")
+	}
+	if err := n.Err(); err == nil || !strings.Contains(err.Error(), "stopped unexpectedly") {
+		t.Errorf("Err() = %v", err)
+	}
+}
+
+// A new directory must be watched, with the real fsnotify and without an error log.
+func TestWatchNewDir(t *testing.T) {
+	dir := t.TempDir()
+	n, err := New([]string{filepath.Join(dir, "**", "*.py")}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeOnCleanup(t, n)
+	n.PendingPeriod(10)
+
+	stderr := captureStderr(t, func() {
+		sub := filepath.Join(dir, "sub")
+		if err := os.Mkdir(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		py := filepath.Join(sub, "a.py")
+		deadline := time.After(5 * time.Second)
+		for {
+			if err := os.WriteFile(py, []byte("#"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case e := <-n.Events:
+				if e.Name == py {
+					return
+				}
+			case <-time.After(50 * time.Millisecond):
+			case <-deadline:
+				t.Fatal("no event came from the new directory")
+			}
+		}
+	})
+	if stderr != "" {
+		t.Errorf("unexpected error log: %q", stderr)
+	}
+}
+
+// countEvents counts the events from n for which accept returns true (all of them when accept is nil),
+// and the errors, until Events is closed.
+func countEvents(n *Notify, accept func(name string) bool) *atomic.Int32 {
+	var count atomic.Int32
+	go func() {
+		for {
+			select {
+			case e, ok := <-n.Events:
+				if !ok {
+					return
+				}
+				if accept != nil && !accept(e.Name) {
+					log.Println("ignored:", e.Name)
+					continue
+				}
+				count.Add(1)
+			case err := <-n.Errors:
+				log.Println("error:", err)
+				count.Add(1)
+			}
+		}
+	}()
+	return &count
+}
+
+// newFakeNotify returns a Notify that watches a new temporary directory with f, for files matching
+// pattern in it, and the directory. The directory holds a.py.
+func newFakeNotify(t *testing.T, f *fakeWatcher, pattern string) (*Notify, string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.py"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	candidates := findCandidatesDirectories([]string{filepath.Join(dir, pattern)})
+	return startWithin(t, f, []string{dir}, candidates), dir
+}
+
+// startWithin calls start and fails the test if it does not return. The Notify is closed when the test ends.
+func startWithin(t *testing.T, f *fakeWatcher, watchDirs []string, candidates []string) *Notify {
+	t.Helper()
+	started := make(chan *Notify, 1)
+	go func() { started <- start(f, watchDirs, candidates) }()
+	select {
+	case n := <-started:
+		closeOnCleanup(t, n)
+		n.PendingPeriod(10)
+		return n
+	case <-time.After(3 * time.Second):
+		t.Fatal("start did not return")
+		return nil
+	}
+}
+
+// closeOnCleanup closes n when the test ends, without hanging the test run if Close() hangs.
+func closeOnCleanup(t *testing.T, n *Notify) {
+	t.Cleanup(func() {
+		closed := make(chan struct{})
+		go func() {
+			n.Close()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+			t.Error("Close() did not return during cleanup")
+		}
+	})
+}
+
+// closeWithin calls n.Close() and fails the test if it does not return within d,
+// or if it returns before wait() has stopped.
+func closeWithin(t *testing.T, n *Notify, d time.Duration) {
+	t.Helper()
+	closed := make(chan struct{})
+	go func() {
+		n.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(d):
+		t.Fatal("Close() did not return")
+	}
+	select {
+	case <-n.done:
+	default:
+		t.Fatal("Close() returned before wait() had stopped")
+	}
+}
+
+// waitUntilBlocked returns once wait() has stopped taking from the watcher, that is, once it is blocked
+// somewhere outside its select. The watcher's Errors is unbuffered, so an error sent to it directly
+// is taken only while wait() is in its select.
+func waitUntilBlocked(t *testing.T, f *fakeWatcher) {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case f.errors <- errors.New("probe"): // still in its select: try again
+		case <-time.After(200 * time.Millisecond):
+			return
+		case <-deadline:
+			t.Fatal("wait() never blocked")
+		}
+	}
+}
+
+// waitForAdd waits until f has added a watch for dir.
+func waitForAdd(t *testing.T, f *fakeWatcher, dir string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		for _, d := range f.addedDirs() {
+			if d == dir {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no watch was added for %s (added: %v)", dir, f.addedDirs())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitForCall waits until a call to f has started, such as "Add <dir>".
+func waitForCall(t *testing.T, f *fakeWatcher, call string) {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case c := <-f.entered:
+			if c == call {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("%q was never called", call)
+		}
+	}
+}
+
+// receiveEvent waits for the next event, which must be for path.
+func receiveEvent(t *testing.T, n *Notify, path string) {
+	t.Helper()
+	select {
+	case e := <-n.Events:
+		if e.Name != filepath.Clean(path) {
+			t.Fatalf("got an event for %s, want %s", e.Name, path)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no event was delivered for %s", path)
+	}
+}
+
+// captureStderr runs f and returns the error logs written meanwhile.
+func captureStderr(t *testing.T, f func()) string {
+	t.Helper()
+	var stderr bytes.Buffer
+	restore := logger.Redirect(nil, &stderr)
+	func() {
+		defer restore()
+		f()
+	}()
+	return stderr.String() // logs are written under the logger's lock, which restore() has taken since
 }

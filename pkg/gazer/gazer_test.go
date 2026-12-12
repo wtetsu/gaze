@@ -7,19 +7,22 @@
 package gazer
 
 import (
+	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/wtetsu/gaze/pkg/config"
+	"github.com/wtetsu/gaze/pkg/logger"
+	"github.com/wtetsu/gaze/pkg/notify"
 )
 
 func TestBasic(t *testing.T) {
-	py1 := createTempFile("*.py", `import datetime; print(datetime.datetime.now())`)
-	rb1 := createTempFile("*.rb", `print(Time.new)`)
+	py1 := createTempFile(t, "*.py", `import datetime; print(datetime.datetime.now())`)
+	rb1 := createTempFile(t, "*.rb", `print(Time.new)`)
 
 	if py1 == "" || rb1 == "" {
 		t.Fatal("Temp files error")
@@ -31,10 +34,10 @@ func TestBasic(t *testing.T) {
 	}
 	defer gazer.Close()
 
-	c, err := config.LoadPreferredConfig()
-	if err != nil {
-		t.Fatal()
-	}
+	c := testConfig(t,
+		config.Command{Ext: ".py", Cmd: quickCommand(t, "py")},
+		config.Command{Ext: ".rb", Cmd: quickCommand(t, "rb")},
+	)
 	go gazer.Run(c, 10*1000, false)
 	if gazer.InvokeCount() != 0 {
 		t.Fatal()
@@ -55,8 +58,8 @@ func TestBasic(t *testing.T) {
 }
 
 func TestDoNothing(t *testing.T) {
-	py1 := createTempFile("a'aa*.py", `import datetime; print(datetime.datetime.now())`)
-	rb1 := createTempFile("b'bb.*.rb", `print(Time.new)`)
+	py1 := createTempFile(t, "a'aa*.py", `import datetime; print(datetime.datetime.now())`)
+	rb1 := createTempFile(t, "b'bb.*.rb", `print(Time.new)`)
 
 	if py1 == "" || rb1 == "" {
 		t.Fatal("Temp files error")
@@ -92,8 +95,8 @@ func TestDoNothing(t *testing.T) {
 }
 
 func TestRename(t *testing.T) {
-	py1 := createTempFile("*.py", `import datetime; print(datetime.datetime.now())`)
-	rb1 := createTempFile("*.rb", `print(Time.new)`)
+	py1 := createTempFile(t, "*.py", `import datetime; print(datetime.datetime.now())`)
+	rb1 := createTempFile(t, "*.rb", `print(Time.new)`)
 
 	py2 := py1 + ".tmp"
 	rb2 := rb1 + ".tmp"
@@ -143,15 +146,10 @@ func TestRename(t *testing.T) {
 	}
 }
 
-// quickCommand returns a command that starts and exits quickly on every OS:
-// the test binary itself, running no tests.
+// quickCommand returns a command that starts and exits quickly on every OS: the helper process.
 // tag makes the command string unique so that each command has its own queue.
 func quickCommand(t *testing.T, tag string) string {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fmt.Sprintf(`"%s" -test.run=NoSuchTest_%s`, filepath.ToSlash(exe), tag)
+	return helperCommand(t, filepath.Join(t.TempDir(), "log"), tag)
 }
 
 func TestRestart(t *testing.T) {
@@ -163,7 +161,7 @@ print("start")
 print("end")
 `
 
-	py1 := createTempFile("*.py", content)
+	py1 := createTempFile(t, "*.py", content)
 	if py1 == "" {
 		t.Fatal("Temp files error")
 	}
@@ -174,10 +172,7 @@ print("end")
 	}
 	defer gazer.Close()
 
-	c, err := config.LoadPreferredConfig()
-	if err != nil {
-		t.Fatal()
-	}
+	c := testConfig(t, config.Command{Ext: ".py", Cmd: quickCommand(t, "py")})
 	go gazer.Run(c, 10*1000, true)
 
 	if gazer.InvokeCount() != 0 {
@@ -202,67 +197,256 @@ print("end")
 	gazer.Close()
 }
 
-func TestKill(t *testing.T) {
-	py1 := createTempFile("*.py", `import time; time.sleep(5)`)
-	rb1 := createTempFile("*.rb", `sleep(5)`)
-
-	if py1 == "" || rb1 == "" {
-		t.Fatal("Temp files error")
-	}
-
-	gazer, _ := New([]string{py1, rb1}, 100)
-	if gazer == nil {
-		t.Fatal()
-	}
-	defer gazer.Close()
-
+// Run must return when Close() is called.
+func TestRunReturnsAfterClose(t *testing.T) {
+	g, _ := newTestGazer(t, "*.py")
 	c, err := config.LoadPreferredConfig()
 	if err != nil {
-		t.Fatal()
+		t.Fatal(err)
 	}
-	go gazer.Run(c, 10*1000, false)
-	if gazer.InvokeCount() != 0 {
-		t.Fatal()
+	returned := make(chan error, 1)
+	go func() { returned <- g.Run(c, 10*1000, false) }()
+
+	g.Close()
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after Close()")
+	}
+}
+
+// Close() must kill the running commands and wait for them.
+func TestCloseStopsRunningCommands(t *testing.T) {
+	g, dir := newTestGazer(t, "*")
+	log := filepath.Join(dir, "log")
+	c := testConfig(t,
+		config.Command{Ext: ".py", Cmd: helperCommand(t, log, "py", "-gaze.sleep=30s", "-gaze.tick")},
+		config.Command{Ext: ".rb", Cmd: helperCommand(t, log, "rb", "-gaze.sleep=30s", "-gaze.tick")},
+	)
+	g.handleEvent(c, 60*1000, false, event(filepath.Join(dir, "a.py")))
+	g.handleEvent(c, 60*1000, false, event(filepath.Join(dir, "a.rb")))
+	waitForLines(t, log, "py start", 1)
+	waitForLines(t, log, "rb start", 1)
+
+	var stdout bytes.Buffer
+	restore := logger.Redirect(&stdout, nil)
+	closed := make(chan struct{})
+	go func() {
+		g.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		restore()
+	case <-time.After(10 * time.Second):
+		restore()
+		t.Fatal("Close() did not return")
+	}
+	if out := stdout.String(); strings.Count(out, "Stop: ") != 2 || strings.Contains(out, "Restart") {
+		t.Errorf("the kills were not logged as stops: %q", out)
 	}
 
-	touch(py1)
-	touch(rb1)
+	lines := len(readLog(log))
+	time.Sleep(200 * time.Millisecond)
+	if after := len(readLog(log)); after != lines {
+		t.Fatalf("commands are still running after Close(): %d lines, then %d", lines, after)
+	}
+}
 
-	py1Command := fmt.Sprintf(`python "%s"`, py1)
-	rb1Command := fmt.Sprintf(`ruby "%s"`, rb1)
+// Events that come in while a command runs must run it once more after it ends, not once each.
+func TestEventsDuringRunRunOnceMore(t *testing.T) {
+	g, dir := newTestGazer(t, "*.py")
+	log := filepath.Join(dir, "log")
+	gate := filepath.Join(dir, "gate")
+	c := testConfig(t, config.Command{Ext: ".py", Cmd: helperCommand(t, log, "a", gateOption(gate))})
+	py := filepath.Join(dir, "a.py")
 
-	pyKilled := false
-	rbKilled := false
-	for i := 0; i < 100; i++ {
-		if !pyKilled && kill(getCmd(&gazer.commands, py1Command), "test") {
-			pyKilled = true
+	g.handleEvent(c, 60*1000, false, event(py))
+	waitForLines(t, log, "a start", 1)
+	for i := 0; i < 5; i++ {
+		g.handleEvent(c, 60*1000, false, event(py))
+	}
+	openGate(t, gate) // the first run ends only now
+	waitUntilIdle(t, g)
+
+	if n := g.InvokeCount(); n != 2 {
+		t.Fatalf("ran %d times, want 2: %v", n, readLog(log))
+	}
+}
+
+// An event that is older than the start of the current run has been seen by that run: it must not
+// run the command again.
+func TestOldEventDoesNotRunAgain(t *testing.T) {
+	g, dir := newTestGazer(t, "*.py")
+	log := filepath.Join(dir, "log")
+	gate := filepath.Join(dir, "gate")
+	c := testConfig(t, config.Command{Ext: ".py", Cmd: helperCommand(t, log, "a", gateOption(gate))})
+	py := filepath.Join(dir, "a.py")
+
+	first := event(py)
+	first.Time -= int64(time.Second) // clearly before the run starts, however coarse the clock
+	g.handleEvent(c, 60*1000, false, first)
+	waitForLines(t, log, "a start", 1)
+	g.handleEvent(c, 60*1000, false, first) // delivered late
+	openGate(t, gate)                       // the first run ends only now
+	waitUntilIdle(t, g)
+
+	if n := g.InvokeCount(); n != 1 {
+		t.Fatalf("ran %d times, want 1: %v", n, readLog(log))
+	}
+}
+
+// An event with the same time as the start of the current run may be a change the run missed (the
+// clock is coarse on Windows): it must run the command once more, as before the rework.
+func TestEventAtStartTimeRunsAgain(t *testing.T) {
+	g, dir := newTestGazer(t, "*.py")
+	log := filepath.Join(dir, "log")
+	gate := filepath.Join(dir, "gate")
+	c := testConfig(t, config.Command{Ext: ".py", Cmd: helperCommand(t, log, "a", gateOption(gate))})
+	py := filepath.Join(dir, "a.py")
+
+	g.handleEvent(c, 60*1000, false, event(py))
+	waitForLines(t, log, "a start", 1)
+	g.mu.Lock()
+	started := g.runs[strings.TrimSpace(c.Commands[0].Cmd)].started
+	g.mu.Unlock()
+	g.handleEvent(c, 60*1000, false, notify.Event{Name: filepath.Clean(py), Time: started})
+	openGate(t, gate)
+	waitUntilIdle(t, g)
+
+	if n := g.InvokeCount(); n != 2 {
+		t.Fatalf("ran %d times, want 2", n)
+	}
+}
+
+// In restart mode, a new event must kill the running command and start it again.
+func TestRestartStopsCurrentRun(t *testing.T) {
+	g, dir := newTestGazer(t, "*.py")
+	log := filepath.Join(dir, "log")
+	c := testConfig(t, config.Command{Ext: ".py", Cmd: helperCommand(t, log, "a", "-gaze.sleep=30s")})
+	py := filepath.Join(dir, "a.py")
+
+	first := event(py)
+	first.Time -= int64(time.Second) // clearly before the run starts, however coarse the clock
+	g.handleEvent(c, 60*1000, true, first)
+	waitForLines(t, log, "a start", 1)
+
+	g.handleEvent(c, 60*1000, true, first) // delivered late: seen by the current run already
+	time.Sleep(300 * time.Millisecond)
+	g.mu.Lock()
+	running := len(g.runs)
+	g.mu.Unlock()
+	if running != 1 || countLines(log, "a start") != 1 {
+		t.Fatalf("an old event stopped or restarted the command: %v", readLog(log))
+	}
+
+	var stdout bytes.Buffer
+	func() {
+		defer logger.Redirect(&stdout, nil)()
+		g.handleEvent(c, 60*1000, true, event(py))
+		waitForLines(t, log, "a start", 2)
+	}()
+	if !strings.Contains(stdout.String(), "Restart: ") {
+		t.Errorf("the kill was not logged as a restart: %q", stdout.String())
+	}
+	if n := g.InvokeCount(); n != 2 {
+		t.Fatalf("ran %d times, want 2", n)
+	}
+}
+
+// When a run is stopped for a restart, the remaining lines of a multi-line command must not run.
+func TestStoppedRunSkipsRemainingLines(t *testing.T) {
+	g, dir := newTestGazer(t, "*.py")
+	log := filepath.Join(dir, "log")
+	c := testConfig(t)
+	s := newStopper()
+	s.stop("Restart")
+
+	var stdout bytes.Buffer
+	func() {
+		defer logger.Redirect(&stdout, nil)()
+		g.invoke([]string{helperCommand(t, log, "a"), helperCommand(t, log, "b")}, 60*1000, c.Log, s)
+	}()
+	if out := stdout.String(); out != "" {
+		t.Errorf("lines were started after the run was stopped: %q", out)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if lines := readLog(log); len(lines) != 0 {
+		t.Fatalf("lines ran after the run was stopped: %v", lines)
+	}
+}
+
+// newTestGazer returns a Gazer that watches files matching pattern in a new temporary directory, and
+// the directory. The directory holds a.py and a.rb. The Gazer is closed when the test ends, before
+// the directory is removed: put the files of commands there.
+func newTestGazer(t *testing.T, pattern string) (*Gazer, string) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"a.py", "a.rb"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
 		}
-		if !rbKilled && kill(getCmd(&gazer.commands, rb1Command), "test") {
-			rbKilled = true
+	}
+	g, err := New([]string{filepath.Join(dir, pattern)}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(g.Close)
+	return g, dir
+}
+
+// testConfig returns the preferred configuration with commands replaced.
+func testConfig(t *testing.T, commands ...config.Command) *config.Config {
+	t.Helper()
+	c, err := config.LoadPreferredConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Commands = commands
+	return c
+}
+
+func event(name string) notify.Event {
+	return notify.Event{Name: filepath.Clean(name), Time: time.Now().UnixNano()}
+}
+
+// gateOption returns the helper process's option to wait for gate.
+func gateOption(gate string) string {
+	return fmt.Sprintf(`-gaze.gate="%s"`, filepath.ToSlash(gate))
+}
+
+// openGate creates gate, which lets helper processes started with -gaze.gate end.
+func openGate(t *testing.T, gate string) {
+	t.Helper()
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitUntilIdle waits until no command is running or due to run.
+func waitUntilIdle(t *testing.T, g *Gazer) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		g.mu.Lock()
+		n := len(g.runs)
+		g.mu.Unlock()
+		if n == 0 {
+			return
 		}
-		if pyKilled && rbKilled {
-			break
+		if time.Now().After(deadline) {
+			t.Fatal("commands kept running")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-
-	if !pyKilled || !rbKilled {
-		t.Fatal()
-	}
-}
-
-func getCmd(commands *commands, command string) *exec.Cmd {
-	c := commands.get(command)
-	if c == nil {
-		return nil
-	}
-
-	return c.cmd
 }
 
 func TestInvalidCommand(t *testing.T) {
-	py1 := createTempFile("*.py", `import datetime; print(datetime.datetime.now())`)
-	rb1 := createTempFile("*.rb", `print(Time.new)`)
+	py1 := createTempFile(t, "*.py", `import datetime; print(datetime.datetime.now())`)
+	rb1 := createTempFile(t, "*.rb", `print(Time.new)`)
 
 	if py1 == "" || rb1 == "" {
 		t.Fatal("Temp files error")
@@ -346,6 +530,7 @@ func TestGetAppropriateCommandError(t *testing.T) {
 
 func TestInvalidTimeout(t *testing.T) {
 	gazer, _ := New([]string{}, 100)
+	defer gazer.Close()
 
 	var err error
 
@@ -360,14 +545,9 @@ func TestInvalidTimeout(t *testing.T) {
 	}
 }
 
-func createTempFile(pattern string, content string) string {
-	dirpath, err := os.MkdirTemp("", "_gaze")
-
-	if err != nil {
-		return ""
-	}
-
-	file, err := os.CreateTemp(dirpath, pattern)
+// createTempFile creates a file in a new directory, which is removed when the test ends.
+func createTempFile(t *testing.T, pattern string, content string) string {
+	file, err := os.CreateTemp(t.TempDir(), pattern)
 	if err != nil {
 		return ""
 	}

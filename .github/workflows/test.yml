@@ -31,15 +31,16 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           shell: bash
-          command: go test -v ./pkg/...
+          command: go test -race -v ./pkg/...
       - name: Test with coverage
         if: matrix.os == 'ubuntu-latest'
-        run: go test -v -coverprofile=coverage.txt -covermode=atomic ./pkg/...
+        run: go test -race -v -coverprofile=coverage.txt -covermode=atomic ./pkg/...
       - name: Codecov
         if: matrix.os == 'ubuntu-latest'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          fail_ci_if_error: true
+          # Pull requests from Dependabot get no secrets, so the upload fails without a token.
+          fail_ci_if_error: ${{ github.actor != 'dependabot[bot]' }}
           flags: unittests
           token: ${{ secrets.CODECOV_TOKEN }}
       - name: End to end test

@@ -10,11 +10,15 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/cbroglie/mustache"
 )
 
-var templateCache = make(map[string]*mustache.Template)
+var (
+	templateMutex sync.Mutex
+	templateCache = make(map[string]*mustache.Template)
+)
 
 func render(sourceString string, rawfilePath string) (string, error) {
 	template, err := getOrCreateTemplate(sourceString)
@@ -51,6 +55,8 @@ func render(sourceString string, rawfilePath string) (string, error) {
 }
 
 func getOrCreateTemplate(sourceString string) (*mustache.Template, error) {
+	templateMutex.Lock()
+	defer templateMutex.Unlock()
 	cachedTemplate, ok := templateCache[sourceString]
 	if ok {
 		return cachedTemplate, nil

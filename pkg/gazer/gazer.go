@@ -8,6 +8,8 @@ package gazer
 
 import (
 	"errors"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -26,11 +28,33 @@ import (
 type Gazer struct {
 	patterns    []string
 	notify      *notify.Notify
-	isClosed    atomic.Int32 // 0: false, 1: true (atomic access for thread safety)
-	invokeCount uint64
-	commands    commands
-	mutexes     sync.Map
+	invokeCount atomic.Uint64
+	closeOnce   sync.Once
+
+	mu     sync.Mutex // guards runs and closed; never held while waiting for anything
+	runs   map[string]*run
+	closed bool
+	wg     sync.WaitGroup // the goroutines of runs
 }
+
+// run is the state of one command (a key: the rendered command lines). While it exists, one goroutine
+// runs the command, again and again as long as events come in that the last start may have missed.
+type run struct {
+	pending bool     // the command is due to run (again)
+	started int64    // when the current (or last) execution started
+	current *stopper // stops the current execution: restart mode, or Close()
+}
+
+// stopCurrent stops the current execution, if any. Call it with Gazer.mu held.
+func (r *run) stopCurrent(reason string) {
+	if r.current != nil {
+		r.current.stop(reason)
+		r.current = nil
+	}
+}
+
+// closeWait is how long Close() waits for the running commands to stop.
+const closeWait = 3 * time.Second
 
 // New returns a new Gazer.
 func New(patterns []string, maxWatchDirs int) (*Gazer, error) {
@@ -46,88 +70,142 @@ func New(patterns []string, maxWatchDirs int) (*Gazer, error) {
 	return &Gazer{
 		patterns: cleanPatterns,
 		notify:   notify,
-		// isClosed is auto-initialized to 0 (false) with atomic.Int32
-		invokeCount: 0,
-		commands:    newCommands(),
-		mutexes:     sync.Map{},
+		runs:     make(map[string]*run),
 	}, nil
 }
 
-// Close disposes internal resources.
+// Close stops watching, which ends Run, and kills the running commands and waits for them, up to
+// closeWait. It is safe to call more than once.
 func (g *Gazer) Close() {
-	// Use atomic.Int32.CompareAndSwap to avoid race conditions
-	// Only proceed with Close() if we successfully change 0->1
-	if !g.isClosed.CompareAndSwap(0, 1) {
-		return // Already closed
-	}
-	g.notify.Close()
+	g.closeOnce.Do(func() {
+		g.mu.Lock()
+		g.closed = true
+		for _, r := range g.runs {
+			r.stopCurrent("Stop")
+		}
+		g.mu.Unlock()
+
+		g.notify.Close()
+
+		stopped := make(chan struct{})
+		go func() {
+			g.wg.Wait()
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+		case <-time.After(closeWait):
+			logger.Notice("some commands did not stop")
+		}
+	})
 }
 
-// Run starts to gaze.
+// Run starts to gaze. It returns when Close() is called, on Ctrl-C (SIGINT), or when the watching
+// stops on its own, with the reason.
 func (g *Gazer) Run(configs *config.Config, timeoutMills int64, restart bool) error {
 	if timeoutMills <= 0 {
 		return errors.New("timeout must be more than 0")
 	}
-	err := g.repeatRunAndWait(configs, timeoutMills, restart)
-	return err
-}
 
-// repeatRunAndWait continuously monitors file system events.
-// - Executes corresponding commands based on provided configuration
-// - Handles process restarts and timeouts if needed
-// - Gracefully shuts down upon receiving a SIGINT signal
-func (g *Gazer) repeatRunAndWait(commandConfigs *config.Config, timeoutMills int64, restart bool) error {
-	sigInt := sigIntChannel()
+	sigInt := make(chan os.Signal, 1)
+	signal.Notify(sigInt, os.Interrupt)
+	defer signal.Stop(sigInt)
 
-	isTerminated := false
 	for {
 		select {
-		case event := <-g.notify.Events:
-			if isTerminated {
-				break
+		case event, ok := <-g.notify.Events:
+			if !ok {
+				return g.notify.Err() // nil after Close()
 			}
 			logger.Debug("Receive: %s", event.Name)
-
-			// This line is expected to not be executed concurrently by multiple threads.
-			g.handleEvent(commandConfigs, timeoutMills, restart, event)
-
+			g.handleEvent(configs, timeoutMills, restart, event)
 		case <-sigInt:
-			isTerminated = true
+			// From now on, Ctrl-C ends the process at once, even if shutting down gets stuck.
+			signal.Stop(sigInt)
 			return nil
 		}
 	}
 }
 
-// handleEvent processes the received file system event.
+// handleEvent starts the command for the event, or marks it to run again. It never waits for a command.
 func (g *Gazer) handleEvent(config *config.Config, timeoutMills int64, restart bool, event notify.Event) {
 	commandStringList := g.tryToFindCommand(event.Name, config.Commands)
 	if commandStringList == nil {
 		return
 	}
+	key := strings.Join(commandStringList, "\n")
 
-	queueManageKey := strings.Join(commandStringList, "\n")
-
-	ongoingCommand := g.commands.get(queueManageKey)
-
-	if ongoingCommand != nil && restart {
-		kill(ongoingCommand.cmd, "Restart")
-		g.commands.update(queueManageKey, nil)
-	}
-
-	if ongoingCommand != nil && !restart {
-		g.commands.enqueue(queueManageKey, event)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
 		return
 	}
 
-	mutex := g.lock(queueManageKey)
+	r := g.runs[key]
+	if r == nil {
+		r = &run{pending: true}
+		g.runs[key] = r
+		g.wg.Add(1)
+		go g.repeat(key, r, commandStringList, timeoutMills, config.Log)
+		return
+	}
+	if r.pending {
+		return // the coming start sees this change
+	}
+	// An event older than the current execution's start has been seen by that execution already.
+	// One with the same time may have been missed: the clock is coarse on some systems.
+	if event.Time < r.started {
+		logger.Debug("Abolish: %d, %d", r.started, event.Time)
+		return
+	}
+	r.pending = true
+	if restart {
+		r.stopCurrent("Restart")
+	}
+}
 
-	atomic.AddUint64(&g.invokeCount, 1)
+// repeat runs the command of r while it is pending, then removes r.
+func (g *Gazer) repeat(key string, r *run, commandStringList []string, timeoutMills int64, logConfig *config.Log) {
+	defer g.wg.Done()
+	for {
+		g.mu.Lock()
+		if g.closed || !r.pending {
+			delete(g.runs, key)
+			g.mu.Unlock()
+			logger.Debug("Done: %s", key)
+			return
+		}
+		r.pending = false
+		r.started = time.Now().UnixNano()
+		current := newStopper()
+		r.current = current
+		g.mu.Unlock()
 
-	go func() {
-		g.invoke(commandStringList, queueManageKey, timeoutMills, config.Log)
-		logger.Debug("Unlock: %s", queueManageKey)
-		mutex.Unlock()
-	}()
+		g.invokeCount.Add(1)
+		g.invoke(commandStringList, timeoutMills, logConfig, current)
+	}
+}
+
+// invoke executes the command lines in order. It stops at the first one that fails, or when s stops it.
+func (g *Gazer) invoke(commandStringList []string, timeoutMills int64, logConfig *config.Log, s *stopper) {
+	commandSize := len(commandStringList)
+
+	for i, commandString := range commandStringList {
+		if s.stopped() {
+			return // restart or Close(): skip the remaining lines
+		}
+		logCommandStart(logConfig, commandString, commandSize, i)
+
+		cmdResult := executeCommandOrTimeout(createCommand(commandString), timeoutMills, s)
+		elapsed := cmdResult.EndTime.UnixNano() - cmdResult.StartTime.UnixNano()
+		logCommandEnd(logConfig, commandString, elapsed/1_000_000)
+		if cmdResult.Err != nil {
+			if len(cmdResult.Err.Error()) > 0 {
+				logger.NoticeObject(cmdResult.Err)
+			}
+			break
+		}
+	}
 }
 
 func (g *Gazer) tryToFindCommand(filePath string, commandConfigs []config.Command) []string {
@@ -148,53 +226,6 @@ func (g *Gazer) tryToFindCommand(filePath string, commandConfigs []config.Comman
 	}
 
 	return commandStringList
-}
-
-func (g *Gazer) lock(queueManageKey string) *sync.Mutex {
-	logger.Debug("Lock: %s", queueManageKey)
-	mutex, ok := g.mutexes.Load(queueManageKey)
-	if !ok {
-		mutex = &sync.Mutex{}
-		g.mutexes.Store(queueManageKey, mutex)
-	}
-	m := mutex.(*sync.Mutex)
-	m.Lock()
-	return m
-}
-
-// invoke executes commands, handles timeouts, and processes queued events.
-func (g *Gazer) invoke(commandStringList []string, queueManageKey string, timeoutMills int64, logConfig *config.Log) {
-	lastLaunched := time.Now().UnixNano()
-
-	commandSize := len(commandStringList)
-
-	for i, commandString := range commandStringList {
-		logCommandStart(logConfig, commandString, commandSize, i)
-
-		cmdResult := g.invokeOneCommand(commandString, queueManageKey, timeoutMills)
-		elapsed := cmdResult.EndTime.UnixNano() - cmdResult.StartTime.UnixNano()
-		logCommandEnd(logConfig, commandString, elapsed/1_000_000)
-		if cmdResult.Err != nil {
-			if len(cmdResult.Err.Error()) > 0 {
-				logger.NoticeObject(cmdResult.Err)
-			}
-			break
-		}
-	}
-	// Handle waiting events
-	queuedEvent := g.commands.dequeue(queueManageKey)
-	if queuedEvent == nil {
-		g.commands.update(queueManageKey, nil)
-	} else {
-		canAbolish := lastLaunched > queuedEvent.Time
-		if canAbolish {
-			logger.Debug("Abolish:%d, %d", lastLaunched, queuedEvent.Time)
-		} else {
-			// Requeue
-			g.commands.update(queueManageKey, nil)
-			g.notify.Requeue(*queuedEvent)
-		}
-	}
 }
 
 func logCommandStart(logConfig *config.Log, commandString string, commandSize int, i int) {
@@ -233,12 +264,6 @@ func makeCommonLogParams(makeCommonLogParams string) map[string]string {
 	}
 }
 
-func (g *Gazer) invokeOneCommand(commandString string, queueManageKey string, timeoutMills int64) CmdResult {
-	cmd := createCommand(commandString)
-	g.commands.update(queueManageKey, cmd)
-	return executeCommandOrTimeout(cmd, timeoutMills)
-}
-
 func matchAny(watchFiles []string, s string) bool {
 	for _, f := range watchFiles {
 		if gutil.GlobMatch(f, s) {
@@ -275,7 +300,7 @@ func splitCommand(commandString string) []string {
 	return commandList
 }
 
-// InvokeCount returns the current execution counter
+// InvokeCount returns how many times a command has been started.
 func (g *Gazer) InvokeCount() uint64 {
-	return atomic.LoadUint64(&g.invokeCount)
+	return g.invokeCount.Load()
 }

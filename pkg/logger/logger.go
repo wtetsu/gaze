@@ -8,8 +8,10 @@ package logger
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/fatih/color"
 )
@@ -23,69 +25,112 @@ const (
 	DEBUG   = 4
 )
 
-var logLevel = NORMAL
-var count = 0
+// logLevel is atomic because every log call reads it before taking mutex.
+var logLevel atomic.Int32
 
-var printInfo func(format string, a ...interface{})
-var printNotice func(format string, a ...interface{})
-var printDebug func(format string, a ...interface{})
-var printError func(format string, a ...interface{})
-
-var initialized = false
-
-var mutex = &sync.Mutex{}
-
-func initialize() {
-	if initialized {
-		return
-	}
-	Plain()
+func init() {
+	logLevel.Store(NORMAL)
 }
+
+var (
+	infoColor   = color.New(color.FgHiCyan)
+	noticeColor = color.New(color.FgCyan)
+	debugColor  = color.New(color.FgHiMagenta)
+	errorColor  = color.New(color.FgRed)
+)
+
+// The variables below are guarded by mutex.
+var (
+	mutex       sync.Mutex
+	count       int  // logs written so far
+	colorful    bool // set by Colorful() and Plain()
+	redirectOut io.Writer
+	redirectErr io.Writer
+)
 
 // Level sets a new log level.
 func Level(newLogLevel int) {
-	logLevel = newLogLevel
+	logLevel.Store(int32(newLogLevel))
 }
 
 // Colorful enables colorful output
 func Colorful() {
-	printInfo = color.New(color.FgHiCyan).PrintfFunc()
-	printNotice = color.New(color.FgCyan).PrintfFunc()
-	printDebug = color.New(color.FgHiMagenta).PrintfFunc()
-
-	f := color.New(color.FgRed).FprintfFunc()
-	printError = func(format string, a ...interface{}) {
-		f(color.Error, format, a...)
-	}
-	initialized = true
+	mutex.Lock()
+	defer mutex.Unlock()
+	colorful = true
 }
 
 // Plain disables colorful output
 func Plain() {
-	naivePrint := func(format string, a ...interface{}) {
-		fmt.Printf(format, a...)
-	}
-	printInfo = naivePrint
-	printNotice = naivePrint
-	printDebug = naivePrint
-	printError = func(format string, a ...interface{}) {
-		fmt.Fprintf(os.Stderr, format, a...)
-	}
-	initialized = true
+	mutex.Lock()
+	defer mutex.Unlock()
+	colorful = false
 }
 
-// Error writes an error log
-func Error(format string, a ...interface{}) {
-	if logLevel < QUIET {
+// Redirect sends the logs to stdout and stderr instead of the standard output and error (a nil
+// writer leaves that side alone), until restore is called. It is meant for tests, and wins over
+// Colorful() and Plain().
+func Redirect(stdout io.Writer, stderr io.Writer) (restore func()) {
+	mutex.Lock()
+	defer mutex.Unlock()
+	prevOut, prevErr := redirectOut, redirectErr
+	if stdout != nil {
+		redirectOut = stdout
+	}
+	if stderr != nil {
+		redirectErr = stderr
+	}
+	return func() {
+		mutex.Lock()
+		defer mutex.Unlock()
+		redirectOut, redirectErr = prevOut, prevErr
+	}
+}
+
+// output returns where a log goes. It is looked up at each call (tests replace os.Stdout and
+// os.Stderr), and the blank line, the message and the line break of one log all go there.
+// Call it with mutex held.
+func output(toStderr bool) io.Writer {
+	switch {
+	case toStderr && redirectErr != nil:
+		return redirectErr
+	case toStderr && colorful:
+		return color.Error
+	case toStderr:
+		return os.Stderr
+	case redirectOut != nil:
+		return redirectOut
+	case colorful:
+		return color.Output
+	default:
+		return os.Stdout
+	}
+}
+
+// write writes one log when the log level is at least minLevel. With blank, a blank line comes
+// first, except before the very first log.
+func write(minLevel int32, toStderr bool, blank bool, c *color.Color, format string, a []interface{}) {
+	if logLevel.Load() < minLevel {
 		return
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	initialize()
-	newLine()
-	printError(format, a...)
-	fmt.Println()
+	w := output(toStderr)
+	if blank && count > 0 {
+		fmt.Fprintln(w)
+	}
+	if colorful {
+		c.Fprintf(w, format, a...)
+	} else {
+		fmt.Fprintf(w, format, a...)
+	}
+	fmt.Fprintln(w)
 	count++
+}
+
+// Error writes an error log
+func Error(format string, a ...interface{}) {
+	write(QUIET, true, true, errorColor, format, a)
 }
 
 // ErrorObject writes an error log
@@ -95,71 +140,30 @@ func ErrorObject(a ...interface{}) {
 
 // Notice writes a notice log
 func Notice(format string, a ...interface{}) {
-	notice(false, format, a...)
+	write(NORMAL, false, false, noticeColor, format, a)
 }
 
 // NoticeWithBlank writes a notice log
 func NoticeWithBlank(format string, a ...interface{}) {
-	notice(true, format, a...)
+	write(NORMAL, false, true, noticeColor, format, a)
 }
 
 // NoticeObject writes a notice log
 func NoticeObject(a ...interface{}) {
-	notice(false, "%v", a...)
-}
-
-func notice(enableSpace bool, format string, a ...interface{}) {
-	if logLevel < NORMAL {
-		return
-	}
-	mutex.Lock()
-	defer mutex.Unlock()
-	initialize()
-	if enableSpace {
-		newLine()
-		printNotice(format, a...)
-	} else {
-		printNotice(format, a...)
-	}
-	fmt.Println()
-	count++
+	Notice("%v", a...)
 }
 
 // Info writes a info log
 func Info(format string, a ...interface{}) {
-	if logLevel < VERBOSE {
-		return
-	}
-	mutex.Lock()
-	defer mutex.Unlock()
-	initialize()
-	printInfo(format, a...)
-	fmt.Println()
-	count++
+	write(VERBOSE, false, false, infoColor, format, a)
 }
 
 // Debug writes a debug log
 func Debug(format string, a ...interface{}) {
-	if logLevel < DEBUG {
-		return
-	}
-	mutex.Lock()
-	defer mutex.Unlock()
-	initialize()
-	printDebug(format, a...)
-	fmt.Println()
-	count++
+	write(DEBUG, false, false, debugColor, format, a)
 }
 
 // DebugObject writes a debug log
 func DebugObject(a ...interface{}) {
 	Debug("%v", a...)
-}
-
-func newLine() {
-	count++
-	if count <= 1 {
-		return
-	}
-	fmt.Println()
 }
