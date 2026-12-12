@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/wtetsu/gaze/pkg/config"
@@ -100,15 +101,31 @@ func (g *Gazer) Close() {
 	})
 }
 
-// Run starts to gaze. It returns when Close() is called, on Ctrl-C (SIGINT), or when the watching
-// stops on its own, with the reason.
+// notIgnored returns the signals that gaze was not started with ignored: "nohup gaze" must keep
+// running when the terminal is gone.
+func notIgnored(signals ...os.Signal) []os.Signal {
+	var result []os.Signal
+	for _, sig := range signals {
+		if !signal.Ignored(sig) {
+			result = append(result, sig)
+		}
+	}
+	return result
+}
+
+// Run starts to gaze. It returns when Close() is called, on Ctrl-C (SIGINT), SIGTERM or SIGHUP, or
+// when the watching stops on its own, with the reason.
 func (g *Gazer) Run(configs *config.Config, timeoutMills int64, restart bool) error {
 	if timeoutMills <= 0 {
 		return errors.New("timeout must be more than 0")
 	}
 
+	// On Unix, commands run in their own process groups, which the terminal's Ctrl-C and signals to
+	// gaze do not reach: gaze stops them in Close(), after Run returns.
 	sigInt := make(chan os.Signal, 1)
-	signal.Notify(sigInt, os.Interrupt)
+	if signals := notIgnored(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP); len(signals) > 0 {
+		signal.Notify(sigInt, signals...) // with no signals, Notify would catch every signal
+	}
 	defer signal.Stop(sigInt)
 
 	for {

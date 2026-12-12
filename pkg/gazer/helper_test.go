@@ -10,9 +10,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -20,17 +23,33 @@ import (
 // The test binary doubles as the command that gaze runs in tests, so that they need no python or ruby
 // and behave the same on every OS. See helperCommand.
 var (
-	helperLog   = flag.String("gaze.log", "", "helper process: file to append its progress to")
-	helperTag   = flag.String("gaze.tag", "", "helper process: its name in the log")
-	helperSleep = flag.Duration("gaze.sleep", 0, "helper process: how long to run")
-	helperTick  = flag.Bool("gaze.tick", false, "helper process: log a tick every 20ms while it runs")
-	helperExit  = flag.Int("gaze.exit", 0, "helper process: exit code")
-	helperGate  = flag.String("gaze.gate", "", "helper process: wait until this file exists, then end")
+	helperLog       = flag.String("gaze.log", "", "helper process: file to append its progress to")
+	helperTag       = flag.String("gaze.tag", "", "helper process: its name in the log")
+	helperSleep     = flag.Duration("gaze.sleep", 0, "helper process: how long to run")
+	helperTick      = flag.Bool("gaze.tick", false, "helper process: log a tick every 20ms while it runs")
+	helperExit      = flag.Int("gaze.exit", 0, "helper process: exit code")
+	helperGate      = flag.String("gaze.gate", "", "helper process: wait until this file exists, then end")
+	helperChild     = flag.Bool("gaze.child", false, "helper process: start a child helper (<tag>-child) that ticks for 10s, and leave it")
+	helperTerm      = flag.Bool("gaze.ignoreterm", false, "helper process: ignore SIGTERM")
+	helperChildTerm = flag.Bool("gaze.childignoreterm", false, "helper process: its child ignores SIGTERM")
 )
 
 func TestHelperProcess(t *testing.T) {
 	if *helperLog == "" {
 		t.Skip("run by other tests as a command")
+	}
+	if *helperTerm {
+		signal.Ignore(syscall.SIGTERM)
+	}
+	if *helperChild {
+		child := exec.Command(os.Args[0], "-test.run=^TestHelperProcess$", "-gaze.log="+*helperLog,
+			"-gaze.tag="+*helperTag+"-child", "-gaze.sleep=10s", "-gaze.tick")
+		if *helperChildTerm {
+			child.Args = append(child.Args, "-gaze.ignoreterm")
+		}
+		if err := child.Start(); err != nil {
+			appendLine(*helperLog, *helperTag+" child failed")
+		}
 	}
 	appendLine(*helperLog, *helperTag+" start")
 	if *helperGate != "" {

@@ -11,6 +11,7 @@ import (
 	"math"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -71,6 +72,108 @@ func TestProcCancel(t *testing.T) {
 	}
 }
 
+// Stopping a command must stop the processes it started too (such as the server that "go run" or
+// "npm start" starts).
+func TestProcStopStopsGrandchildren(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	s := stopWhenLogged(log, "a-child start")
+	result := returnsWithin(t, 15*time.Second, func() CmdResult {
+		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.child", "-gaze.sleep=30s")), math.MaxInt64, s)
+	})
+	if result.Err != errStopped {
+		t.Fatalf("Err = %v", result.Err)
+	}
+	expectChildStarted(t, log)
+	expectNoMoreTicks(t, log, "a-child tick")
+}
+
+// The same when the command is stopped by its timeout.
+func TestProcTimeoutStopsGrandchildren(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	result := returnsWithin(t, 15*time.Second, func() CmdResult {
+		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.child", "-gaze.sleep=30s")), 3000, nil)
+	})
+	if result.Err != errStopped {
+		t.Fatalf("Err = %v", result.Err)
+	}
+	expectChildStarted(t, log)
+	expectNoMoreTicks(t, log, "a-child tick")
+}
+
+// A command that ignores SIGTERM must be killed after killWait.
+func TestProcStopKillsCommandThatIgnoresTerm(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no SIGTERM: commands are always terminated at once")
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	s := stopWhenLogged(log, "a start")
+	start := time.Now()
+	result := returnsWithin(t, killWait+10*time.Second, func() CmdResult {
+		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.ignoreterm", "-gaze.sleep=30s", "-gaze.tick")), math.MaxInt64, s)
+	})
+	if result.Err != errStopped {
+		t.Fatalf("Err = %v", result.Err)
+	}
+	if elapsed := time.Since(start); elapsed < killWait {
+		t.Errorf("returned after %v, before killWait: SIGTERM was not ignored?", elapsed)
+	}
+	expectNoMoreTicks(t, log, "a tick")
+}
+
+// A process started by the command that ignores SIGTERM must be killed after killWait, even when
+// the command itself has stopped at once.
+func TestProcStopKillsGrandchildThatIgnoresTerm(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no SIGTERM: commands are always terminated at once")
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	s := stopWhenLogged(log, "a-child start")
+	result := returnsWithin(t, killWait+10*time.Second, func() CmdResult {
+		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.child", "-gaze.childignoreterm", "-gaze.sleep=30s")), math.MaxInt64, s)
+	})
+	if result.Err != errStopped {
+		t.Fatalf("Err = %v", result.Err)
+	}
+	expectChildStarted(t, log)
+	expectNoMoreTicks(t, log, "a-child tick")
+}
+
+// stopWhenLogged returns a stopper that stops once line appears in log (or after 10s).
+func stopWhenLogged(log string, line string) *stopper {
+	s := newStopper()
+	go func() {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+			if countLines(log, line) > 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		s.stop("Restart")
+	}()
+	return s
+}
+
+// expectChildStarted fails the test unless the child of the helper "a" has started: otherwise the
+// test would check nothing.
+func expectChildStarted(t *testing.T, log string) {
+	t.Helper()
+	if countLines(log, "a-child start") == 0 {
+		t.Fatalf("the child did not start in time: %v", readLog(log))
+	}
+}
+
+// expectNoMoreTicks fails the test if log keeps getting the line tick, that is, if the process that
+// writes it is still running.
+func expectNoMoreTicks(t *testing.T, log string, tick string) {
+	t.Helper()
+	time.Sleep(100 * time.Millisecond) // a tick being written at the kill
+	before := countLines(log, tick)
+	time.Sleep(300 * time.Millisecond)
+	if after := countLines(log, tick); after != before {
+		t.Fatalf("%q is still running: %d ticks, then %d", tick, before, after)
+	}
+}
+
 // A command whose run is canceled before it starts must not start (a restart that comes in just then).
 func TestProcCanceledBeforeStart(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
@@ -122,17 +225,22 @@ func TestCreateCommand(t *testing.T) {
 	}
 }
 
-func TestKill(t *testing.T) {
-	if kill(nil, "test") {
-		t.Error("killed nil")
-	}
-
+// Stopping a command that has exited must do nothing.
+func TestTerminateExitedTree(t *testing.T) {
 	cmd := createCommand(helperCommand(t, filepath.Join(t.TempDir(), "log"), "a"))
-	if err := cmd.Run(); err != nil {
+	tree, err := startProcessTree(cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if kill(cmd.Process, "test") {
-		t.Error("killed a process that has exited")
+	defer tree.release()
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if killed, err := tree.terminate(); killed || err != nil {
+		t.Errorf("terminate() = %v, %v for a command that has exited", killed, err)
+	}
+	if tree.alive() {
+		t.Error("a command that has exited is alive")
 	}
 }
 

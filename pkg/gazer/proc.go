@@ -11,8 +11,6 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"runtime"
-	"syscall"
 	"time"
 
 	"github.com/mattn/go-shellwords"
@@ -82,14 +80,19 @@ func executeCommandOrTimeout(cmd *exec.Cmd, timeoutMills int64, s *stopper) CmdR
 
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
+	tree, err := startProcessTree(cmd)
+	if err != nil {
 		return CmdResult{StartTime: start, EndTime: time.Now(), Err: err}
 	}
-	process := cmd.Process
-	logger.Info("Pid: %d", process.Pid)
+	defer tree.release()
+	logger.Info("Pid: %d", cmd.Process.Pid)
 
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	var exitErr error
+	exited := make(chan struct{}) // closed when cmd has exited
+	go func() {
+		exitErr = cmd.Wait()
+		close(exited)
+	}()
 
 	var timeout <-chan time.Time
 	if timeoutMills < math.MaxInt64/int64(time.Millisecond) {
@@ -99,47 +102,51 @@ func executeCommandOrTimeout(cmd *exec.Cmd, timeoutMills int64, s *stopper) CmdR
 	}
 
 	select {
-	case err := <-exited:
-		return CmdResult{StartTime: start, EndTime: time.Now(), Err: err}
+	case <-exited:
+		return CmdResult{StartTime: start, EndTime: time.Now(), Err: exitErr}
 	case <-timeout:
-		return CmdResult{StartTime: start, EndTime: stop(process, "Timeout", exited), Err: errStopped}
+		return CmdResult{StartTime: start, EndTime: stop(tree, "Timeout", exited), Err: errStopped}
 	case <-s.Done():
-		return CmdResult{StartTime: start, EndTime: stop(process, s.reason, exited), Err: errStopped}
+		return CmdResult{StartTime: start, EndTime: stop(tree, s.reason, exited), Err: errStopped}
 	}
 }
 
-// stop kills process and waits up to killWait for it to exit. It returns the time it stopped waiting.
-func stop(process *os.Process, reason string, exited <-chan error) time.Time {
-	kill(process, reason)
-	select {
-	case <-exited:
-	case <-time.After(killWait):
-		logger.Notice("%d is still running", process.Pid)
+// stop stops the command and the processes it has started, and waits for them. They are asked to
+// stop first (SIGTERM), and killed (SIGKILL) if some are left after killWait. It returns the time
+// it stopped waiting.
+func stop(tree *processTree, reason string, exited <-chan struct{}) time.Time {
+	killed, err := tree.terminate()
+	if err != nil {
+		logger.Notice("kill failed: %v", err)
+	} else if killed {
+		logger.Notice("%s: %d has been killed", reason, tree.process.Pid)
 	}
+	if waitUntilGone(tree, exited, killWait) {
+		return time.Now()
+	}
+	tree.kill()
+	logger.Notice("%d or processes it started did not stop in %v: killed at once", tree.process.Pid, killWait)
+	// A process can be stuck where even SIGKILL does not reach it at once: do not wait for long.
+	waitUntilGone(tree, exited, time.Second)
 	return time.Now()
 }
 
-// kill asks process to stop. It returns false when process is nil or has exited already.
-func kill(process *os.Process, reason string) bool {
-	if process == nil {
+// waitUntilGone waits up to limit until the command has exited and no process it started is left.
+func waitUntilGone(tree *processTree, exited <-chan struct{}, limit time.Duration) bool {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-exited:
+	case <-timer.C:
 		return false
 	}
-
-	var signal os.Signal
-	if runtime.GOOS == "windows" {
-		signal = os.Kill
-	} else {
-		signal = syscall.SIGTERM
+	for tree.alive() {
+		select {
+		case <-timer.C:
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
-	err := process.Signal(signal)
-	if errors.Is(err, os.ErrProcessDone) {
-		return false
-	}
-	if err != nil {
-		logger.Notice("kill failed: %v", err)
-		return false
-	}
-	logger.Notice("%s: %d has been killed", reason, process.Pid)
 	return true
 }
 
@@ -150,9 +157,6 @@ func createCommand(commandString string) *exec.Cmd {
 	args, err := parser.Parse(commandString)
 	if err != nil || len(args) == 0 {
 		return nil
-	}
-	if len(args) == 1 {
-		return exec.Command(args[0])
 	}
 	return exec.Command(args[0], args[1:]...)
 }

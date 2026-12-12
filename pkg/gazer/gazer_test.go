@@ -10,8 +10,11 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -215,6 +218,92 @@ func TestRunReturnsAfterClose(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after Close()")
+	}
+}
+
+// SIGTERM must end Run like Ctrl-C does, so that the commands are stopped: they run in their own
+// process groups, which signals to gaze do not reach.
+func TestRunReturnsOnSigterm(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("signals cannot be sent to a process on Windows")
+	}
+	// Keep SIGTERM from ending the test binary, whether or not Run has caught it yet.
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGTERM)
+	defer signal.Stop(caught)
+
+	g, _ := newTestGazer(t, "*.py")
+	cfg := testConfig(t)
+	returned := make(chan error, 1)
+	go func() { returned <- g.Run(cfg, 10*1000, false) }()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		sendSignal(t, syscall.SIGTERM, caught)
+		select {
+		case err := <-returned:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		case <-time.After(100 * time.Millisecond): // Run may not have caught it yet
+		case <-deadline:
+			t.Fatal("Run did not return on SIGTERM")
+		}
+	}
+}
+
+// "nohup gaze" must keep running when the terminal is gone: SIGHUP that gaze was started with
+// ignored must stay ignored.
+func TestRunKeepsIgnoredSighupIgnored(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("signals cannot be sent to a process on Windows")
+	}
+	signal.Ignore(syscall.SIGHUP)
+	defer signal.Reset(syscall.SIGHUP)
+
+	g, _ := newTestGazer(t, "*.py")
+	cfg := testConfig(t)
+	returned := make(chan error, 1)
+	go func() { returned <- g.Run(cfg, 10*1000, false) }()
+	time.Sleep(200 * time.Millisecond) // for Run to set up its signals
+
+	self, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := self.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-returned:
+		t.Fatal("Run returned on SIGHUP that was ignored")
+	case <-time.After(300 * time.Millisecond):
+	}
+	g.Close()
+	if err := <-returned; err != nil {
+		t.Fatal(err)
+	}
+	if !signal.Ignored(syscall.SIGHUP) {
+		t.Error("SIGHUP is no longer ignored")
+	}
+}
+
+// sendSignal sends sig to the test binary and waits until caught gets it, so that no signal is still
+// on its way when the test stops catching it.
+func sendSignal(t *testing.T, sig os.Signal, caught <-chan os.Signal) {
+	t.Helper()
+	self, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := self.Signal(sig); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-caught:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%v did not arrive", sig)
 	}
 }
 
