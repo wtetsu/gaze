@@ -40,7 +40,7 @@ func TestCreateCommandConfigWithFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ymlFile := createTempFile("*.yml", yaml())
+	ymlFile := createTempFile(t, "*.yml", yaml())
 
 	commandConfigs, err = createCommandConfig("", ymlFile)
 	if commandConfigs == nil || err != nil {
@@ -52,26 +52,33 @@ func TestCreateCommandConfigWithFile(t *testing.T) {
 }
 
 func TestEndTopEnd(t *testing.T) {
-	rb := createTempFile("*.rb", `puts "Hello from Ruby`)
-	py := createTempFile("*.py", `print("Hello from Python")`)
+	rb := createTempFile(t, "*.rb", `puts "Hello from Ruby`)
+	py := createTempFile(t, "*.py", `print("Hello from Python")`)
 
 	watchFiles := []string{rb, py}
 	userCommand := ""
 	file := ""
 	appOptions := NewAppOptions(0, false, 100)
 
-	go Start(watchFiles, userCommand, file, appOptions)
+	// Start returns at once, as the timeout 0 is invalid. Wait for it: it watches the directories
+	// that t.TempDir removes when the test ends.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = Start(watchFiles, userCommand, file, appOptions)
+	}()
 
 	time.Sleep(100 * time.Millisecond)
 	touch(rb)
 	time.Sleep(100 * time.Millisecond)
 	touch(py)
 	time.Sleep(300 * time.Millisecond)
+	<-done
 }
 
 func TestEndTopEndError(t *testing.T) {
-	rb := createTempFile("*.rb", `puts "Hello from Ruby`)
-	py := createTempFile("*.py", `print("Hello from Python")`)
+	rb := createTempFile(t, "*.rb", `puts "Hello from Ruby`)
+	py := createTempFile(t, "*.py", `print("Hello from Python")`)
 
 	watchFiles := []string{rb, py}
 	userCommand := ""
@@ -133,14 +140,19 @@ func TestParseArgs(t *testing.T) {
 	}
 }
 
-func createTempFile(pattern string, content string) string {
-	file, err := os.CreateTemp("", pattern)
+// createTempFile creates a file in a new directory, which is removed when the test ends.
+func createTempFile(t *testing.T, pattern string, content string) string {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), pattern)
 	if err != nil {
-		return ""
+		t.Fatal(err)
 	}
-	file.WriteString(content)
-	file.Close()
-
+	if _, err := file.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return file.Name()
 }
 
@@ -149,8 +161,9 @@ func touch(fileName string) {
 	if err != nil {
 		return
 	}
-	file.WriteString("")
-	file.Close()
+	// touch may race with the test's cleanup: a failure only means no event
+	_, _ = file.WriteString("")
+	_ = file.Close()
 }
 
 func yaml() string {

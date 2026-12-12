@@ -1,0 +1,20 @@
+version: "2"
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  settings:
+    errcheck:
+      exclude-functions:
+        # logs to the terminal: nothing to do when they fail
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (*github.com/fatih/color.Color).Fprintf
+        # frees a handle: nothing to do when it fails
+        - golang.org/x/sys/windows.CloseHandle
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

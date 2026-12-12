@@ -224,7 +224,9 @@ func TestGlobFuncWithCustomSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create test file: %v", err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	// Define a custom glob function that returns our test file.
 	customGlob := func(pattern string) ([]string, error) {
@@ -265,7 +267,9 @@ func TestDoFileDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create test file: %v", err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	// Create a temporary subdirectory inside tmpDir.
 	subDir := filepath.Join(tmpDir, "subdir")

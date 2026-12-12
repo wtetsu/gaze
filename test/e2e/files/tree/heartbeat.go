@@ -25,6 +25,6 @@ func appendLine(fileName string, pid int) {
 	if err != nil {
 		return
 	}
-	defer f.Close()
 	fmt.Fprintln(f, pid)
+	_ = f.Close()
 }

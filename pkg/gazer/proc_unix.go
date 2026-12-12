@@ -44,7 +44,7 @@ func (t *processTree) terminate() (bool, error) {
 
 // kill stops whatever is left of the tree at once (SIGKILL).
 func (t *processTree) kill() {
-	syscall.Kill(-t.process.Pid, syscall.SIGKILL)
+	_ = syscall.Kill(-t.process.Pid, syscall.SIGKILL) // ESRCH: nothing was left
 }
 
 // alive reports whether a process of the tree is still running.

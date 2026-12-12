@@ -35,15 +35,15 @@ func TestUtilFunctions(t *testing.T) {
 		t.Fatal("Temp files error")
 	}
 
-	os.MkdirAll(tmpDir+"/dir0", os.ModePerm)
-	os.MkdirAll(tmpDir+"/dir1/dir2a/dir3a", os.ModePerm)
-	os.MkdirAll(tmpDir+"/dir1/dir2a/dir3b", os.ModePerm)
-	os.MkdirAll(tmpDir+"/dir1/dir2a/dir3c", os.ModePerm)
-	os.MkdirAll(tmpDir+"/dir1/dir2b/dir3a", os.ModePerm)
-	os.MkdirAll(tmpDir+"/dir1/dir2b/dir3b", os.ModePerm)
-	os.MkdirAll(tmpDir+"/dir1/dir2b/dir3c", os.ModePerm)
+	mkdirAll(t, tmpDir+"/dir0")
+	mkdirAll(t, tmpDir+"/dir1/dir2a/dir3a")
+	mkdirAll(t, tmpDir+"/dir1/dir2a/dir3b")
+	mkdirAll(t, tmpDir+"/dir1/dir2a/dir3c")
+	mkdirAll(t, tmpDir+"/dir1/dir2b/dir3a")
+	mkdirAll(t, tmpDir+"/dir1/dir2b/dir3b")
+	mkdirAll(t, tmpDir+"/dir1/dir2b/dir3c")
 
-	createTempFileWithDir(tmpDir+"/dir1/dir2b/dir3b", "*.tmp", `puts "Hello from Ruby`)
+	createTempFileWithDir(t, tmpDir+"/dir1/dir2b/dir3b", "*.tmp", `puts "Hello from Ruby`)
 
 	actual1 := findActualDirs([]string{tmpDir + "/*"}, 100)
 	sort.Strings(actual1)
@@ -93,7 +93,7 @@ func TestFindRealDirectory(t *testing.T) {
 		t.Fatal("Temp files error")
 	}
 
-	os.MkdirAll(tmpDir+"/dir0/dir1/dir2/dir3", os.ModePerm)
+	mkdirAll(t, tmpDir+"/dir0/dir1/dir2/dir3")
 
 	var r string
 
@@ -144,7 +144,7 @@ func TestTooManyDirectories(t *testing.T) {
 	for i := range 9 {
 		for j := range 10 {
 			path := fmt.Sprintf("%s/%d/%d", tmpDir, i, j)
-			os.MkdirAll(path, os.ModePerm)
+			mkdirAll(t, path)
 		}
 	}
 
@@ -170,7 +170,7 @@ func TestTooManyDirectories(t *testing.T) {
 
 	// Exceeds 100 directories
 	path := fmt.Sprintf("%s/%d/%d/%d", tmpDir, 99, 99, 99)
-	os.MkdirAll(path, os.ModePerm)
+	mkdirAll(t, path)
 
 	// Safe
 	if err := newNotify(103); err != nil {
@@ -360,10 +360,10 @@ func TestCreateAndMove(t *testing.T) {
 	count := countEvents(notify, nil)
 
 	for range 50 {
-		rb := createTempFileWithDir(tmpDir, "*.tmp", `puts "Hello from Ruby`)
-		os.Rename(rb, rb+".rb")
-		py := createTempFileWithDir(tmpDir, "*.tmp", `print("Hello from Python")`)
-		os.Rename(py, py+".py")
+		rb := createTempFileWithDir(t, tmpDir, "*.tmp", `puts "Hello from Ruby`)
+		rename(t, rb, rb+".rb")
+		py := createTempFileWithDir(t, tmpDir, "*.tmp", `print("Hello from Python")`)
+		rename(t, py, py+".py")
 
 		if count.Load() >= 4 {
 			break
@@ -421,10 +421,10 @@ func TestDelete(t *testing.T) {
 
 	count := countEvents(notify, isOwnFile)
 
-	os.Remove(rb1)
-	os.Remove(rb2)
-	os.Remove(py1)
-	os.Remove(py2)
+	remove(t, rb1)
+	remove(t, rb2)
+	remove(t, py1)
+	remove(t, py2)
 
 	time.Sleep(20 * time.Millisecond)
 
@@ -443,18 +443,43 @@ func createTempDir(t *testing.T) string {
 
 // createTempFile creates a file in a new directory, which is removed when the test ends.
 func createTempFile(t *testing.T, pattern string, content string) string {
-	return createTempFileWithDir(createTempDir(t), pattern, content)
+	return createTempFileWithDir(t, createTempDir(t), pattern, content)
 }
 
-func createTempFileWithDir(dirpath string, pattern string, content string) string {
+func createTempFileWithDir(t *testing.T, dirpath string, pattern string, content string) string {
+	t.Helper()
 	file, err := os.CreateTemp(dirpath, pattern)
 	if err != nil {
-		return ""
+		t.Fatal(err)
 	}
-	file.WriteString(content)
-	file.Close()
-
+	if _, err := file.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return file.Name()
+}
+
+func mkdirAll(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rename(t *testing.T, from string, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func remove(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func touch(fileName string) {
@@ -462,8 +487,9 @@ func touch(fileName string) {
 	if err != nil {
 		return
 	}
-	file.WriteString(" ")
-	file.Close()
+	// touch may race with the test's cleanup: a failure only means no event
+	_, _ = file.WriteString(" ")
+	_ = file.Close()
 }
 
 func TestShouldExecute(t *testing.T) {
@@ -472,7 +498,6 @@ func TestShouldExecute(t *testing.T) {
 	if tmpFile == "" {
 		t.Fatal("failed to create temp file")
 	}
-	defer os.Remove(tmpFile)
 
 	// Create a dummy Notify instance with minimal fields for testing
 	n := &Notify{
@@ -752,9 +777,12 @@ func TestRepeatedErrorsAreThrottled(t *testing.T) {
 		for _, err := range errs {
 			f.emitError(err)
 		}
-		for range errs {
+		for _, want := range errs {
 			select {
-			case <-n.Errors:
+			case got := <-n.Errors:
+				if got != want {
+					t.Fatalf("forwarded %v, want %v", got, want)
+				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("an error was not forwarded")
 			}
@@ -919,7 +947,9 @@ func TestWatcherStoppedUnexpectedly(t *testing.T) {
 	f := newFakeWatcher(50)
 	n, _ := newFakeNotify(t, f, "*.py")
 
-	f.Close() // the watcher stops on its own, not through n.Close()
+	if err := f.Close(); err != nil { // the watcher stops on its own, not through n.Close()
+		t.Fatal(err)
+	}
 	select {
 	case _, ok := <-n.Events:
 		if ok {

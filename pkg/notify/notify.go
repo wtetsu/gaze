@@ -495,7 +495,8 @@ func (n *Notify) shouldExecute(filePath string, ev fsnotify.Event) bool {
 	const R = fsnotify.Rename
 	const C = fsnotify.Create
 
-	if !ev.Has(W) && !ev.Has(R) && !(n.detectCreate && ev.Has(C)) {
+	applicable := ev.Has(W) || ev.Has(R) || (n.detectCreate && ev.Has(C))
+	if !applicable {
 		logger.Debug("skipped: %s: %s (Op is not applicable)", filePath, ev.Op)
 		return false
 	}

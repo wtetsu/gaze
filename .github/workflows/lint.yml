@@ -12,8 +12,10 @@ concurrency:
 jobs:
   lint:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        # Each OS has its own files (such as proc_windows.go)
+        os: [ubuntu-latest, macos-latest, windows-latest]
         go-version: ["1.27"]
     runs-on: ${{ matrix.os }}
     steps:
@@ -23,11 +25,27 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go-version }}
-      - name: go vet
-        run: go vet ./pkg/... ./cmd/...
-      - name: staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./pkg/... ./cmd/...
-      - name: Install Qlty CLI
-        uses: qltysh/qlty-action/install@56bee2d751c94b7bd8de22f64c9b5f398048e13f # v2.8.1
-      - name: Run Qlty Check
-        run: qlty check
+          check-latest: true
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          check-latest: true
+      - name: govulncheck
+        # It checks the code built for one OS at a time
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          for os in linux darwin windows; do
+            echo "== $os"
+            GOOS=$os govulncheck ./...
+          done

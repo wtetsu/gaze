@@ -22,6 +22,10 @@ ut:
 e2e:
 	${GOCMD} build -ldflags "-s -w" -o test/e2e/ -v ${CMD}
 	cd test/e2e && sh test_all.sh
+lint:
+	golangci-lint run ./...
+vuln:
+	for os in linux darwin windows; do GOOS=$$os ${GOCMD} run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./... || exit 1; done
 cov:
 	${GOCMD} test -coverprofile=coverage.txt -covermode=atomic github.com/wtetsu/gaze/pkg/...
 clean:

@@ -27,11 +27,12 @@ func TestNewWithFixedCommand(t *testing.T) {
 }
 
 func TestInit(t *testing.T) {
-	LoadPreferredConfig()
+	// It reads the real home directory: an error may only mean a broken config of one's own.
+	_, _ = LoadPreferredConfig()
 }
 
 func TestMatch(t *testing.T) {
-	yaml := createTempFile("*.yml", testConfig())
+	yaml := createTempFile(t, "*.yml", testConfig())
 	c, err := LoadConfigFromFile(yaml)
 
 	if err != nil {
@@ -94,17 +95,18 @@ func TestInvalidYaml(t *testing.T) {
 
 func TestLoadConfigFromFileInvalidYaml(t *testing.T) {
 	invalidYAML := "invalid: : yaml: ::::"
-	tmpFile, err := os.CreateTemp("", "invalid-config-*.yml")
+	tmpFile, err := os.CreateTemp(t.TempDir(), "invalid-config-*.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmpFile.Name())
 
 	_, err = tmpFile.WriteString(invalidYAML)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpFile.Close()
+	if err := tmpFile.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	cfg, err := LoadConfigFromFile(tmpFile.Name())
 	if err == nil {
@@ -115,10 +117,7 @@ func TestLoadConfigFromFileInvalidYaml(t *testing.T) {
 	}
 }
 func TestSearchConfigPath(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "__gaze_test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tempDir := t.TempDir()
 
 	if searchConfigPath("") != "" {
 		t.Fatal()
@@ -129,23 +128,25 @@ func TestSearchConfigPath(t *testing.T) {
 		t.Fatal()
 	}
 
-	os.Create(path.Join(tempDir, ".gaze.yaml"))
+	createEmptyFile(t, path.Join(tempDir, ".gaze.yaml"))
 	if searchConfigPath(tempDir) != path.Join(tempDir, ".gaze.yaml") {
 		t.Fatal()
 	}
 
-	os.Create(path.Join(tempDir, ".gaze.yml"))
+	createEmptyFile(t, path.Join(tempDir, ".gaze.yml"))
 	if searchConfigPath(tempDir) != path.Join(tempDir, ".gaze.yml") {
 		t.Fatal()
 	}
 
-	os.MkdirAll(path.Join(tempDir, ".config", "gaze"), os.ModePerm)
-	os.Create(path.Join(tempDir, ".config", "gaze", "gaze.yaml"))
+	if err := os.MkdirAll(path.Join(tempDir, ".config", "gaze"), os.ModePerm); err != nil {
+		t.Fatal(err)
+	}
+	createEmptyFile(t, path.Join(tempDir, ".config", "gaze", "gaze.yaml"))
 	if searchConfigPath(tempDir) != path.Join(tempDir, ".config", "gaze", "gaze.yaml") {
 		t.Fatal()
 	}
 
-	os.Create(path.Join(tempDir, ".config", "gaze", "gaze.yml"))
+	createEmptyFile(t, path.Join(tempDir, ".config", "gaze", "gaze.yml"))
 	if searchConfigPath(tempDir) != path.Join(tempDir, ".config", "gaze", "gaze.yml") {
 		t.Fatal()
 	}
@@ -177,14 +178,19 @@ commands:
 `
 }
 
-func createTempFile(pattern string, content string) string {
-	file, err := os.CreateTemp("", pattern)
+// createTempFile creates a file in a new directory, which is removed when the test ends.
+func createTempFile(t *testing.T, pattern string, content string) string {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), pattern)
 	if err != nil {
-		return ""
+		t.Fatal(err)
 	}
-	file.WriteString(content)
-	file.Close()
-
+	if _, err := file.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return file.Name()
 }
 
@@ -364,15 +370,16 @@ log:
   start: "start: {{var}}"
   end: "end: {{var}}"
 `
-	tmpFile, err := os.CreateTemp("", "valid-config-*.yml")
+	tmpFile, err := os.CreateTemp(t.TempDir(), "valid-config-*.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmpFile.Name())
 	if _, err := tmpFile.WriteString(validYAML); err != nil {
 		t.Fatal(err)
 	}
-	tmpFile.Close()
+	if err := tmpFile.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	rawCfg, err := parseRawConfigFromFile(tmpFile.Name())
 	if err != nil {
@@ -396,15 +403,16 @@ log:
 
 	// Test with invalid YAML content
 	invalidYAML := "invalid: : yaml: ::::"
-	tmpFile2, err := os.CreateTemp("", "invalid-config-*.yml")
+	tmpFile2, err := os.CreateTemp(t.TempDir(), "invalid-config-*.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(tmpFile2.Name())
 	if _, err := tmpFile2.WriteString(invalidYAML); err != nil {
 		t.Fatal(err)
 	}
-	tmpFile2.Close()
+	if err := tmpFile2.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	rawCfg, err = parseRawConfigFromFile(tmpFile2.Name())
 	if err == nil {
@@ -417,11 +425,7 @@ log:
 
 func TestLoadPreferredRawConfigFound(t *testing.T) {
 	// Create a temporary directory to act as the home directory.
-	tempHome, err := os.MkdirTemp("", "gaze-test-found")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tempHome)
+	tempHome := t.TempDir()
 
 	// Prepare a configuration file in the prioritized directory:
 	// .config/gaze/gaze.yml
@@ -458,11 +462,7 @@ log:
 
 func TestLoadPreferredRawConfigDefault(t *testing.T) {
 	// Create a temporary directory with no config file.
-	tempHome, err := os.MkdirTemp("", "gaze-test-default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tempHome)
+	tempHome := t.TempDir()
 
 	// Ensure there is no config file anywhere under tempHome.
 	// loadPreferredRawConfig will fall back to using the default configuration.
@@ -514,5 +514,16 @@ func TestRenderLogSimple(t *testing.T) {
 	expected := "Test: OK"
 	if result != expected {
 		t.Fatalf("expected %q but got %q", expected, result)
+	}
+}
+
+func createEmptyFile(t *testing.T, path string) {
+	t.Helper()
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

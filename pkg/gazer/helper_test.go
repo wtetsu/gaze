@@ -79,8 +79,8 @@ func appendLine(path string, line string) {
 	if err != nil {
 		return
 	}
-	defer f.Close()
 	fmt.Fprintln(f, line)
+	_ = f.Close() // the test reads the log, and sees what is missing
 }
 
 // helperCommand returns a command line that runs the helper process. It logs "<tag> start" and

@@ -41,7 +41,7 @@ func TestBasic(t *testing.T) {
 		config.Command{Ext: ".py", Cmd: quickCommand(t, "py")},
 		config.Command{Ext: ".rb", Cmd: quickCommand(t, "rb")},
 	)
-	go gazer.Run(c, 10*1000, false)
+	go func() { _ = gazer.Run(c, 10*1000, false) }()
 	if gazer.InvokeCount() != 0 {
 		t.Fatal()
 	}
@@ -78,7 +78,7 @@ func TestDoNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal()
 	}
-	go gazer.Run(c, 10*1000, false)
+	go func() { _ = gazer.Run(c, 10*1000, false) }()
 	if gazer.InvokeCount() != 0 {
 		t.Fatal()
 	}
@@ -124,22 +124,22 @@ func TestRename(t *testing.T) {
 		{Ext: ".py", Cmd: quickCommand(t, "py")},
 		{Ext: ".rb", Cmd: quickCommand(t, "rb")},
 	}
-	go gazer.Run(c, 10*1000, false)
+	go func() { _ = gazer.Run(c, 10*1000, false) }()
 	if gazer.InvokeCount() != 0 {
 		t.Fatal()
 	}
 
 	deadline := time.Now().Add(10 * time.Second)
 	for gazer.InvokeCount() < 10 && time.Now().Before(deadline) {
-		os.Rename(py1, py2)
-		os.Rename(rb1, rb2)
+		rename(t, py1, py2)
+		rename(t, rb1, rb2)
 
 		time.Sleep(50 * time.Millisecond)
 
 		touch(py2)
-		os.Rename(py2, py1)
+		rename(t, py2, py1)
 		touch(rb2)
-		os.Rename(rb2, rb1)
+		rename(t, rb2, rb1)
 
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -176,7 +176,7 @@ print("end")
 	defer gazer.Close()
 
 	c := testConfig(t, config.Command{Ext: ".py", Cmd: quickCommand(t, "py")})
-	go gazer.Run(c, 10*1000, true)
+	go func() { _ = gazer.Run(c, 10*1000, true) }()
 
 	if gazer.InvokeCount() != 0 {
 		t.Fatal()
@@ -276,8 +276,8 @@ func TestRunKeepsIgnoredSighupIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-returned:
-		t.Fatal("Run returned on SIGHUP that was ignored")
+	case err := <-returned:
+		t.Fatalf("Run returned (%v) on SIGHUP that was ignored", err)
 	case <-time.After(300 * time.Millisecond):
 	}
 	g.Close()
@@ -552,7 +552,7 @@ func TestInvalidCommand(t *testing.T) {
 	commandConfigs.Commands = append(commandConfigs.Commands, config.Command{Ext: ".rb", Cmd: "ruby {{file]]"})
 	commandConfigs.Commands = append(commandConfigs.Commands, config.Command{Ext: ".py", Cmd: ""})
 
-	go gazer.Run(&commandConfigs, 10*1000, false)
+	go func() { _ = gazer.Run(&commandConfigs, 10*1000, false) }()
 	if gazer.InvokeCount() != 0 {
 		t.Fatal()
 	}
@@ -636,13 +636,17 @@ func TestInvalidTimeout(t *testing.T) {
 
 // createTempFile creates a file in a new directory, which is removed when the test ends.
 func createTempFile(t *testing.T, pattern string, content string) string {
+	t.Helper()
 	file, err := os.CreateTemp(t.TempDir(), pattern)
 	if err != nil {
-		return ""
+		t.Fatal(err)
 	}
-	file.WriteString(content)
-	file.Close()
-
+	if _, err := file.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return filepath.ToSlash(file.Name())
 }
 
@@ -651,6 +655,14 @@ func touch(fileName string) {
 	if err != nil {
 		return
 	}
-	file.WriteString("#\n")
-	file.Close()
+	// touch may race with the test's cleanup: a failure only means no event
+	_, _ = file.WriteString("#\n")
+	_ = file.Close()
+}
+
+func rename(t *testing.T, from string, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
 }

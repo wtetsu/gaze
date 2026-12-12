@@ -38,8 +38,8 @@ func startProcessTree(cmd *exec.Cmd) (*processTree, error) {
 	}
 	t := &processTree{process: cmd.Process, job: newJob(cmd.Process.Pid)}
 	if err := resumeProcess(uint32(cmd.Process.Pid)); err != nil {
-		cmd.Process.Kill()
-		cmd.Wait()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait() // it has been killed: its error says nothing
 		t.release()
 		return nil, fmt.Errorf("failed to resume the command: %w", err)
 	}
@@ -116,7 +116,7 @@ func (t *processTree) terminate() (bool, error) {
 
 // kill does the same as terminate.
 func (t *processTree) kill() {
-	t.terminate()
+	_, _ = t.terminate()
 }
 
 // jobAccounting is JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.

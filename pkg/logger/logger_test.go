@@ -204,7 +204,7 @@ func captureOutput(t *testing.T, f func()) capturedOutput {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer r.Close()
+		defer func() { _ = r.Close() }()
 		writers[i] = w
 		go func() {
 			b, err := io.ReadAll(r) // read while f writes, so a long output cannot fill the pipe
@@ -219,7 +219,7 @@ func captureOutput(t *testing.T, f func()) capturedOutput {
 		defer func() {
 			os.Stdout, os.Stderr, color.Error = origOut, origErr, origColorError
 			for _, w := range writers {
-				w.Close()
+				_ = w.Close() // ends ReadAll
 			}
 		}()
 		f()
