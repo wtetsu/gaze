@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -218,6 +219,34 @@ func TestRunReturnsAfterClose(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after Close()")
+	}
+}
+
+// Close() may be called many times, at the same time, while Run is running.
+func TestCloseConcurrently(t *testing.T) {
+	g, _ := newTestGazer(t, "*.py")
+	cfg := testConfig(t)
+	returned := make(chan error, 1)
+	go func() { returned <- g.Run(cfg, 10*1000, false) }()
+
+	closed := make(chan struct{})
+	go func() {
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Go(g.Close)
+		}
+		g.Close()
+		g.Close()
+		wg.Wait()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close() did not return")
+	}
+	if err := <-returned; err != nil {
+		t.Fatal(err)
 	}
 }
 

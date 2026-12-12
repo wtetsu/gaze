@@ -7,10 +7,12 @@
 package app
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
-	"time"
 )
 
 func TestCreateCommandConfig(t *testing.T) {
@@ -51,43 +53,25 @@ func TestCreateCommandConfigWithFile(t *testing.T) {
 	}
 }
 
-func TestEndTopEnd(t *testing.T) {
+// Start must fail, not watch, with an invalid timeout. (test/e2e runs gaze for real.)
+func TestStartWithInvalidTimeout(t *testing.T) {
 	rb := createTempFile(t, "*.rb", `puts "Hello from Ruby`)
 	py := createTempFile(t, "*.py", `print("Hello from Python")`)
 
-	watchFiles := []string{rb, py}
-	userCommand := ""
-	file := ""
-	appOptions := NewAppOptions(0, false, 100)
-
-	// Start returns at once, as the timeout 0 is invalid. Wait for it: it watches the directories
-	// that t.TempDir removes when the test ends.
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = Start(watchFiles, userCommand, file, appOptions)
-	}()
-
-	time.Sleep(100 * time.Millisecond)
-	touch(rb)
-	time.Sleep(100 * time.Millisecond)
-	touch(py)
-	time.Sleep(300 * time.Millisecond)
-	<-done
+	err := Start([]string{rb, py}, "", "", NewAppOptions(0, false, 100))
+	if err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("Start() = %v, want an error about the timeout", err)
+	}
 }
 
-func TestEndTopEndError(t *testing.T) {
+// Start must fail when the configuration file does not exist.
+func TestStartWithMissingConfigFile(t *testing.T) {
 	rb := createTempFile(t, "*.rb", `puts "Hello from Ruby`)
 	py := createTempFile(t, "*.py", `print("Hello from Python")`)
 
-	watchFiles := []string{rb, py}
-	userCommand := ""
-	file := "--invalid--"
-	appOptions := NewAppOptions(0, false, 100)
-
-	err := Start(watchFiles, userCommand, file, appOptions)
-	if err == nil {
-		t.Fatal()
+	err := Start([]string{rb, py}, "", "--invalid--", NewAppOptions(1000, false, 100))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Start() = %v, want a missing file", err)
 	}
 }
 
@@ -117,7 +101,13 @@ func TestParseArgs(t *testing.T) {
 	if ParseArgs([]string{"", "-f", "abc.yml"}, usage).File() != "abc.yml" {
 		t.Fatal()
 	}
-	if ParseArgs([]string{"", "-c", "1"}, usage).Color() != 1 {
+	if ParseArgs([]string{"", "-c", "make"}, usage).UserCommand() != "make" {
+		t.Fatal()
+	}
+	if ParseArgs([]string{""}, usage).Color() != 1 {
+		t.Fatal()
+	}
+	if ParseArgs([]string{"", "--color", "0"}, usage).Color() != 0 {
 		t.Fatal()
 	}
 	if ParseArgs([]string{"", "-w", "9999"}, usage).MaxWatchDirs() != 9999 {
@@ -154,16 +144,6 @@ func createTempFile(t *testing.T, pattern string, content string) string {
 		t.Fatal(err)
 	}
 	return file.Name()
-}
-
-func touch(fileName string) {
-	file, err := os.OpenFile(fileName, os.O_RDWR|os.O_APPEND, 0666)
-	if err != nil {
-		return
-	}
-	// touch may race with the test's cleanup: a failure only means no event
-	_, _ = file.WriteString("")
-	_ = file.Close()
 }
 
 func yaml() string {

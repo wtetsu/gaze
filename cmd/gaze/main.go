@@ -150,6 +150,7 @@ Options:
   -c <command>    Command(s) to run when files change.
   -r              Restart mode: send SIGTERM to the running process before starting the next command.
   -t <time_ms>    Timeout (ms): send SIGTERM to the running process after the specified time.
+  -w <num>        Maximum number of directories to watch (default: 10000, 100 on macOS).
   -f <file>       Path to a YAML configuration file.
   -v              Verbose mode: show additional information.
   -q              Quiet mode: suppress normal output.
