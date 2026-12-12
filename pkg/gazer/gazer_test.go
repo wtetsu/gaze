@@ -46,7 +46,7 @@ func TestBasic(t *testing.T) {
 		t.Fatal()
 	}
 
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		touch(py1)
 		touch(rb1)
 		if gazer.InvokeCount() >= 4 {
@@ -83,7 +83,7 @@ func TestDoNothing(t *testing.T) {
 		t.Fatal()
 	}
 
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		touch(py1)
 		touch(rb1)
 		if gazer.InvokeCount() >= 4 {
@@ -182,7 +182,7 @@ print("end")
 		t.Fatal()
 	}
 
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		touch(py1)
 		touch(py1)
 		touch(py1)
@@ -355,7 +355,7 @@ func TestEventsDuringRunRunOnceMore(t *testing.T) {
 
 	g.handleEvent(c, 60*1000, false, event(py))
 	waitForLines(t, log, "a start", 1)
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		g.handleEvent(c, 60*1000, false, event(py))
 	}
 	openGate(t, gate) // the first run ends only now
@@ -557,7 +557,7 @@ func TestInvalidCommand(t *testing.T) {
 		t.Fatal()
 	}
 
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		touch(py1)
 		touch(rb1)
 		if gazer.InvokeCount() >= 1 {

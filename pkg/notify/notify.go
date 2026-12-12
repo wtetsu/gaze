@@ -11,13 +11,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/bmatcuk/doublestar"
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/fsnotify/fsnotify"
 	"github.com/wtetsu/gaze/pkg/gutil"
 	"github.com/wtetsu/gaze/pkg/logger"
@@ -172,8 +173,8 @@ func findCandidatesDirectories(patterns []string) []string {
 
 	for _, pattern := range patterns {
 		paths := parsePathPattern(pattern)
-		for i := len(paths) - 1; i >= 0; i-- {
-			targets.Add(paths[i])
+		for _, path := range slices.Backward(paths) {
+			targets.Add(path)
 		}
 	}
 	return targets.List()
@@ -261,7 +262,7 @@ func findRealDirectory(path string) string {
 	entries := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
 
 	currentPath := ""
-	for i := 0; i < len(entries); i++ {
+	for i := range entries {
 		if containsWildcard(entries[i]) {
 			break
 		}

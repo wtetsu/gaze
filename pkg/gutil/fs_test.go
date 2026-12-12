@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -70,6 +72,121 @@ func TestGlob(t *testing.T) {
 	}
 }
 
+// GlobMatch matches a file when the pattern matches the file or its directory.
+func TestGlobMatchPatterns(t *testing.T) {
+	tests := []struct {
+		pattern string
+		path    string
+		want    bool
+	}{
+		{"**/*.go", "a.go", true},
+		{"**/*.go", "src/sub/a.go", true},
+		{"**/*.go", "src/sub/a.py", false},
+		{"src/**/*.js", "src/a.js", true},
+		{"src/**/*.js", "src/sub/deep/a.js", true},
+		{"src/**/*.js", "lib/a.js", false},
+		{"src/**", "src/sub/a.js", true},
+		{"src/*", "src/a.js", true},
+		{"src/*", "src/sub/a.js", true}, // its directory, src/sub, matches
+		{"*.go", "src/a.go", false},     // * does not cross /
+		{"{src,lib}/*.go", "lib/a.go", true},
+		{"{src,lib}/*.go", "cmd/a.go", false},
+		{"*.{go,py}", "a.py", true},
+		{"[ab].go", "b.go", true},
+		{"[ab].go", "c.go", false},
+		{"*.[gp]?", "a.go", true},
+		{"a b/*.go", "a b/c.go", true},
+		{"C:/src/**/*.go", "C:/src/gaze/a.go", true},
+		{".", "a.go", true},
+		{"src", "src/a.go", true},
+		{"[", "[", false}, // a broken pattern matches nothing
+		{"src/[", "src/a.go", false},
+	}
+	for _, tt := range tests {
+		if got := GlobMatch(tt.pattern, tt.path); got != tt.want {
+			t.Errorf("GlobMatch(%q, %q) = %v, want %v", tt.pattern, tt.path, got, tt.want)
+		}
+	}
+}
+
+// Windows paths and patterns may use backslashes.
+func TestGlobMatchBackslashes(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("backslashes are not separators outside Windows")
+	}
+	tests := []struct {
+		pattern string
+		path    string
+		want    bool
+	}{
+		{`src\**\*.js`, `src\sub\a.js`, true},
+		{`src/**/*.js`, `src\sub\a.js`, true},
+		{`src\*.js`, `src/a.js`, true},
+		{`C:\src\**\*.go`, `C:\src\gaze\a.go`, true},
+		{`src\*.js`, `lib\a.js`, false},
+	}
+	for _, tt := range tests {
+		if got := GlobMatch(tt.pattern, tt.path); got != tt.want {
+			t.Errorf("GlobMatch(%q, %q) = %v, want %v", tt.pattern, tt.path, got, tt.want)
+		}
+	}
+}
+
+// Find returns the files that match the pattern and the directories they are in.
+func TestFindPatterns(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, f := range []string{"a.go", "b.py", ".hidden.go", "src/main.go", "src/x.js", "src/sub/y.js", "src/sub/deep/z.js",
+		"lib/a.go", "a b/c.go"} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir("empty", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	j := filepath.Join
+	tests := []struct {
+		pattern string
+		files   []string
+		dirs    []string
+	}{
+		{"*.go", []string{".hidden.go", "a.go"}, []string{"."}},
+		{"./*.go", []string{".hidden.go", "a.go"}, []string{"."}},
+		{"**/*.js", []string{j("src", "sub", "deep", "z.js"), j("src", "sub", "y.js"), j("src", "x.js")},
+			[]string{"src", j("src", "sub"), j("src", "sub", "deep")}},
+		{"src/**/*.js", []string{j("src", "sub", "deep", "z.js"), j("src", "sub", "y.js"), j("src", "x.js")},
+			[]string{"src", j("src", "sub"), j("src", "sub", "deep")}},
+		{"{src,lib}/*.go", []string{j("lib", "a.go"), j("src", "main.go")}, []string{"lib", "src"}},
+		{"a b/*.go", []string{j("a b", "c.go")}, []string{"a b"}},
+		{"src", nil, []string{"src"}},
+		{"empty", nil, []string{"empty"}},
+		{"a.go", []string{"a.go"}, []string{"."}},
+		{"nothing/*.go", nil, nil},
+		{"[", nil, nil},
+	}
+	for _, tt := range tests {
+		files, dirs := Find(tt.pattern)
+		if !sameSet(files, tt.files) || !sameSet(dirs, tt.dirs) {
+			t.Errorf("Find(%q) = %q, %q, want %q, %q", tt.pattern, files, dirs, tt.files, tt.dirs)
+		}
+	}
+}
+
+func sameSet(got []string, want []string) bool {
+	g := slices.Clone(got)
+	w := slices.Clone(want)
+	for i := range g {
+		g[i] = filepath.Clean(g[i])
+	}
+	slices.Sort(g)
+	slices.Sort(w)
+	return slices.Equal(g, w)
+}
+
 func TestIs(t *testing.T) {
 	if !IsFile("fs.go") {
 		t.Fatal()
@@ -120,13 +237,7 @@ func TestGlobFuncWithCustomSuccess(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatal("expected test file in files list")
 	}
-	found := false
-	for _, f := range files {
-		if f == filePath {
-			found = true
-			break
-		}
-	}
+	found := slices.Contains(files, filePath)
 	if !found {
 		t.Fatal("test file not found in files list")
 	}

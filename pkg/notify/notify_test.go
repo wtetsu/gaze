@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -53,7 +54,7 @@ func TestUtilFunctions(t *testing.T) {
 		tmpDir + "/dir1",
 	}
 
-	for i := 0; i < len(expected1); i++ {
+	for i := range expected1 {
 
 		if filepath.Clean(actual1[i]) != filepath.Clean(expected1[i]) {
 			t.Fatalf("%s != %s", actual1[i], expected1[i])
@@ -77,7 +78,7 @@ func TestUtilFunctions(t *testing.T) {
 		tmpDir + "/dir1/dir2b/dir3c",
 	}
 
-	for i := 0; i < len(expected2); i++ {
+	for i := range expected2 {
 
 		if filepath.Clean(actual2[i]) != filepath.Clean(expected2[i]) {
 			t.Fatalf("%s != %s", actual2[i], expected2[i])
@@ -140,8 +141,8 @@ func TestTooManyDirectories(t *testing.T) {
 	}
 
 	// Create 100 directories
-	for i := 0; i < 9; i++ {
-		for j := 0; j < 10; j++ {
+	for i := range 9 {
+		for j := range 10 {
 			path := fmt.Sprintf("%s/%d/%d", tmpDir, i, j)
 			os.MkdirAll(path, os.ModePerm)
 		}
@@ -323,7 +324,7 @@ func TestUpdate(t *testing.T) {
 
 	count := countEvents(notify, nil)
 
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		touch(py)
 		touch(rb)
 		if count.Load() >= 2 {
@@ -358,7 +359,7 @@ func TestCreateAndMove(t *testing.T) {
 
 	count := countEvents(notify, nil)
 
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		rb := createTempFileWithDir(tmpDir, "*.tmp", `puts "Hello from Ruby`)
 		os.Rename(rb, rb+".rb")
 		py := createTempFileWithDir(tmpDir, "*.tmp", `print("Hello from Python")`)
@@ -564,7 +565,7 @@ func TestWatcherErrorDoesNotStopEvents(t *testing.T) {
 
 	captureStderr(t, func() {
 		// More errors than Errors can hold: forwarding them must never block.
-		for i := 0; i < errorBufferSize+2; i++ {
+		for i := range errorBufferSize + 2 {
 			f.emitError(fmt.Errorf("error %d", i+1))
 		}
 		f.emit(fsnotify.Event{Name: py, Op: fsnotify.Write})
@@ -636,7 +637,7 @@ func TestAddWhileEventsPileUp(t *testing.T) {
 	// More events than the buffer holds come right after the directory's Create. They are for files
 	// that do not exist, so wait() does not deliver them and nobody needs to read n.Events.
 	events := []fsnotify.Event{{Name: sub, Op: fsnotify.Create}}
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		events = append(events, fsnotify.Event{Name: filepath.Join(dir, fmt.Sprintf("gone%d.py", i)), Op: fsnotify.Write})
 	}
 	f.emit(events...)
@@ -652,7 +653,7 @@ func TestStartWhileEventsPileUp(t *testing.T) {
 	dir := t.TempDir()
 	var files []string
 	var events []fsnotify.Event
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		file := filepath.Join(dir, fmt.Sprintf("f%d.py", i))
 		if err := os.WriteFile(file, nil, 0o644); err != nil {
 			t.Fatal(err)
@@ -812,7 +813,7 @@ func TestCloseWhileAddHangs(t *testing.T) {
 func TestStartLogsEveryFailedDir(t *testing.T) {
 	f := newFakeWatcher(50)
 	var dirs []string
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		dir := t.TempDir()
 		dirs = append(dirs, dir)
 		f.addErrors[dir] = errors.New("cannot watch")
@@ -831,7 +832,7 @@ func TestStartLogsEveryFailedDir(t *testing.T) {
 func TestStartThrottlesWatchLimit(t *testing.T) {
 	f := newFakeWatcher(50)
 	var dirs []string
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		dir := t.TempDir()
 		dirs = append(dirs, dir)
 		f.addErrors[dir] = fmt.Errorf("add: %w", syscall.ENOSPC)
@@ -867,8 +868,8 @@ func TestCloseDuringRecursiveWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree := filepath.Join(root, "tree")
-	for i := 0; i < 40; i++ {
-		for j := 0; j < 40; j++ {
+	for i := range 40 {
+		for j := range 40 {
 			if err := os.MkdirAll(filepath.Join(tree, fmt.Sprint(i), fmt.Sprint(j)), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -1081,10 +1082,8 @@ func waitForAdd(t *testing.T, f *fakeWatcher, dir string) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		for _, d := range f.addedDirs() {
-			if d == dir {
-				return
-			}
+		if slices.Contains(f.addedDirs(), dir) {
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no watch was added for %s (added: %v)", dir, f.addedDirs())

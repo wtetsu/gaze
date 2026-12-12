@@ -11,14 +11,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/bmatcuk/doublestar"
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/wtetsu/gaze/pkg/logger"
 	"github.com/wtetsu/gaze/pkg/uniq"
 )
 
 // Find returns a list of files and directories that match the pattern.
 func Find(pattern string) ([]string, []string) {
-	return find(pattern, doublestar.Glob)
+	return find(pattern, func(pattern string) ([]string, error) { return doublestar.FilepathGlob(pattern) })
 }
 
 func find(pattern string, globFunc func(string) ([]string, error)) ([]string, []string) {

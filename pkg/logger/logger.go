@@ -109,7 +109,7 @@ func output(toStderr bool) io.Writer {
 
 // write writes one log when the log level is at least minLevel. With blank, a blank line comes
 // first, except before the very first log.
-func write(minLevel int32, toStderr bool, blank bool, c *color.Color, format string, a []interface{}) {
+func write(minLevel int32, toStderr bool, blank bool, c *color.Color, format string, a []any) {
 	if logLevel.Load() < minLevel {
 		return
 	}
@@ -129,41 +129,41 @@ func write(minLevel int32, toStderr bool, blank bool, c *color.Color, format str
 }
 
 // Error writes an error log
-func Error(format string, a ...interface{}) {
+func Error(format string, a ...any) {
 	write(QUIET, true, true, errorColor, format, a)
 }
 
 // ErrorObject writes an error log
-func ErrorObject(a ...interface{}) {
+func ErrorObject(a ...any) {
 	Error("%v", a...)
 }
 
 // Notice writes a notice log
-func Notice(format string, a ...interface{}) {
+func Notice(format string, a ...any) {
 	write(NORMAL, false, false, noticeColor, format, a)
 }
 
 // NoticeWithBlank writes a notice log
-func NoticeWithBlank(format string, a ...interface{}) {
+func NoticeWithBlank(format string, a ...any) {
 	write(NORMAL, false, true, noticeColor, format, a)
 }
 
 // NoticeObject writes a notice log
-func NoticeObject(a ...interface{}) {
+func NoticeObject(a ...any) {
 	Notice("%v", a...)
 }
 
 // Info writes a info log
-func Info(format string, a ...interface{}) {
+func Info(format string, a ...any) {
 	write(VERBOSE, false, false, infoColor, format, a)
 }
 
 // Debug writes a debug log
-func Debug(format string, a ...interface{}) {
+func Debug(format string, a ...any) {
 	write(DEBUG, false, false, debugColor, format, a)
 }
 
 // DebugObject writes a debug log
-func DebugObject(a ...interface{}) {
+func DebugObject(a ...any) {
 	Debug("%v", a...)
 }

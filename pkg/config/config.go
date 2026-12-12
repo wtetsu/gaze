@@ -17,7 +17,7 @@ import (
 	"github.com/cbroglie/mustache"
 	"github.com/wtetsu/gaze/pkg/gutil"
 	"github.com/wtetsu/gaze/pkg/logger"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // For deserialize
