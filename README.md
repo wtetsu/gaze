@@ -145,6 +145,12 @@ Specify a custom command by `-c` option.
 gaze "src/**/*.js" -c "eslint {{file}}"
 ```
 
+Commands run without a shell, so pipes, redirects and `&&` are not available. To use them, run a shell yourself (`cmd /c "..."` on Windows).
+
+```
+gaze "*.c" -c "sh -c 'make && ./a.out'"
+```
+
 ---
 
 Kill the previous process before launching a new process. This is useful if you are writing a server.

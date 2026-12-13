@@ -497,6 +497,25 @@ func TestStoppedRunSkipsRemainingLines(t *testing.T) {
 	}
 }
 
+// A line that cannot be run (here shell syntax) must say why, and stop the lines after it.
+func TestInvalidLineStopsRemainingLines(t *testing.T) {
+	g, dir := newTestGazer(t, "*.py")
+	log := filepath.Join(dir, "log")
+	c := testConfig(t)
+
+	var stdout bytes.Buffer
+	func() {
+		defer logger.Redirect(&stdout, nil)()
+		g.invoke([]string{helperCommand(t, log, "a"), "make && make test", helperCommand(t, log, "b")}, 60*1000, c.Log, newStopper())
+	}()
+	if !strings.Contains(stdout.String(), "shell syntax") {
+		t.Errorf("the reason was not logged: %q", stdout.String())
+	}
+	if countLines(log, "a end") != 1 || countLines(log, "b start") != 0 {
+		t.Fatalf("want the first line run and the last not: %v", readLog(log))
+	}
+}
+
 // newTestGazer returns a Gazer that watches files matching pattern in a new temporary directory, and
 // the directory. The directory holds a.py and a.rb. The Gazer is closed when the test ends, before
 // the directory is removed: put the files of commands there.

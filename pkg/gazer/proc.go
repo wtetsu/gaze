@@ -11,9 +11,9 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"runtime"
 	"time"
 
-	"github.com/mattn/go-shellwords"
 	"github.com/wtetsu/gaze/pkg/logger"
 )
 
@@ -71,9 +71,6 @@ const killWait = 2 * time.Second
 // The goroutine that calls it is the only one that touches cmd: exec.Cmd is not safe for concurrent use.
 func executeCommandOrTimeout(cmd *exec.Cmd, timeoutMills int64, s *stopper) CmdResult {
 	start := time.Now()
-	if cmd == nil {
-		return CmdResult{StartTime: start, EndTime: start, Err: errors.New("failed: cmd is nil")}
-	}
 	if s.stopped() {
 		return CmdResult{StartTime: start, EndTime: start, Err: errStopped}
 	}
@@ -150,13 +147,11 @@ func waitUntilGone(tree *processTree, exited <-chan struct{}, limit time.Duratio
 	return true
 }
 
-func createCommand(commandString string) *exec.Cmd {
-	parser := shellwords.NewParser()
-	// parser.ParseBacktick = true
-	// parser.ParseEnv = true
-	args, err := parser.Parse(commandString)
-	if err != nil || len(args) == 0 {
-		return nil
+// createCommand makes the command to run from a command line (see splitCommandLine).
+func createCommand(commandString string) (*exec.Cmd, error) {
+	args, err := splitCommandLine(commandString, runtime.GOOS != "windows")
+	if err != nil {
+		return nil, err
 	}
-	return exec.Command(args[0], args[1:]...)
+	return exec.Command(args[0], args[1:]...), nil
 }

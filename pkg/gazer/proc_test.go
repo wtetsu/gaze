@@ -18,7 +18,7 @@ import (
 
 func TestProcNormal(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
-	result := executeCommandOrTimeout(createCommand(helperCommand(t, log, "a")), math.MaxInt64, nil)
+	result := executeCommandOrTimeout(mustCreateCommand(t, helperCommand(t, log, "a")), math.MaxInt64, nil)
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
@@ -29,7 +29,7 @@ func TestProcNormal(t *testing.T) {
 
 func TestProcExitCode(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
-	result := executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.exit=3")), math.MaxInt64, nil)
+	result := executeCommandOrTimeout(mustCreateCommand(t, helperCommand(t, log, "a", "-gaze.exit=3")), math.MaxInt64, nil)
 	var exitErr *exec.ExitError
 	if !errors.As(result.Err, &exitErr) || exitErr.ExitCode() != 3 {
 		t.Fatalf("Err = %v", result.Err)
@@ -39,7 +39,7 @@ func TestProcExitCode(t *testing.T) {
 func TestProcTimeout(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	result := returnsWithin(t, 5*time.Second, func() CmdResult {
-		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.sleep=30s")), 300, nil)
+		return executeCommandOrTimeout(mustCreateCommand(t, helperCommand(t, log, "a", "-gaze.sleep=30s")), 300, nil)
 	})
 	if result.Err != errStopped {
 		t.Fatalf("Err = %v", result.Err)
@@ -62,7 +62,7 @@ func TestProcCancel(t *testing.T) {
 		s.stop("Restart")
 	}()
 	result := returnsWithin(t, 15*time.Second, func() CmdResult {
-		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.sleep=30s")), math.MaxInt64, s)
+		return executeCommandOrTimeout(mustCreateCommand(t, helperCommand(t, log, "a", "-gaze.sleep=30s")), math.MaxInt64, s)
 	})
 	if result.Err != errStopped {
 		t.Fatalf("Err = %v", result.Err)
@@ -78,7 +78,7 @@ func TestProcStopStopsGrandchildren(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	s := stopWhenLogged(log, "a-child start")
 	result := returnsWithin(t, 15*time.Second, func() CmdResult {
-		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.child", "-gaze.sleep=30s")), math.MaxInt64, s)
+		return executeCommandOrTimeout(mustCreateCommand(t, helperCommand(t, log, "a", "-gaze.child", "-gaze.sleep=30s")), math.MaxInt64, s)
 	})
 	if result.Err != errStopped {
 		t.Fatalf("Err = %v", result.Err)
@@ -91,7 +91,7 @@ func TestProcStopStopsGrandchildren(t *testing.T) {
 func TestProcTimeoutStopsGrandchildren(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	result := returnsWithin(t, 15*time.Second, func() CmdResult {
-		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.child", "-gaze.sleep=30s")), 3000, nil)
+		return executeCommandOrTimeout(mustCreateCommand(t, helperCommand(t, log, "a", "-gaze.child", "-gaze.sleep=30s")), 3000, nil)
 	})
 	if result.Err != errStopped {
 		t.Fatalf("Err = %v", result.Err)
@@ -109,7 +109,7 @@ func TestProcStopKillsCommandThatIgnoresTerm(t *testing.T) {
 	s := stopWhenLogged(log, "a start")
 	start := time.Now()
 	result := returnsWithin(t, killWait+10*time.Second, func() CmdResult {
-		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.ignoreterm", "-gaze.sleep=30s", "-gaze.tick")), math.MaxInt64, s)
+		return executeCommandOrTimeout(mustCreateCommand(t, helperCommand(t, log, "a", "-gaze.ignoreterm", "-gaze.sleep=30s", "-gaze.tick")), math.MaxInt64, s)
 	})
 	if result.Err != errStopped {
 		t.Fatalf("Err = %v", result.Err)
@@ -129,7 +129,7 @@ func TestProcStopKillsGrandchildThatIgnoresTerm(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	s := stopWhenLogged(log, "a-child start")
 	result := returnsWithin(t, killWait+10*time.Second, func() CmdResult {
-		return executeCommandOrTimeout(createCommand(helperCommand(t, log, "a", "-gaze.child", "-gaze.childignoreterm", "-gaze.sleep=30s")), math.MaxInt64, s)
+		return executeCommandOrTimeout(mustCreateCommand(t, helperCommand(t, log, "a", "-gaze.child", "-gaze.childignoreterm", "-gaze.sleep=30s")), math.MaxInt64, s)
 	})
 	if result.Err != errStopped {
 		t.Fatalf("Err = %v", result.Err)
@@ -179,7 +179,7 @@ func TestProcCanceledBeforeStart(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	s := newStopper()
 	s.stop("Restart")
-	result := executeCommandOrTimeout(createCommand(helperCommand(t, log, "a")), math.MaxInt64, s)
+	result := executeCommandOrTimeout(mustCreateCommand(t, helperCommand(t, log, "a")), math.MaxInt64, s)
 	if result.Err != errStopped {
 		t.Fatalf("Err = %v", result.Err)
 	}
@@ -193,16 +193,9 @@ func TestProcCanceledBeforeStart(t *testing.T) {
 func TestProcCanceledBeforeStartIsNotStarted(t *testing.T) {
 	s := newStopper()
 	s.stop("Restart")
-	result := executeCommandOrTimeout(createCommand("gaze-no-such-command"), math.MaxInt64, s)
+	result := executeCommandOrTimeout(mustCreateCommand(t, "gaze-no-such-command"), math.MaxInt64, s)
 	if result.Err != errStopped {
 		t.Fatalf("Err = %v", result.Err)
-	}
-}
-
-func TestProcNil(t *testing.T) {
-	result := executeCommandOrTimeout(nil, 100, nil)
-	if result.Err == nil {
-		t.Fatal()
 	}
 }
 
@@ -213,21 +206,44 @@ func TestCreateCommand(t *testing.T) {
 		`ls aaa.txt "Program Files"`:   3,
 		`ls "Program Files/a b" c d e`: 5,
 	} {
-		if cmd := createCommand(command); len(cmd.Args) != args {
+		if cmd := mustCreateCommand(t, command); len(cmd.Args) != args {
 			t.Errorf("%s: %d args, want %d", command, len(cmd.Args), args)
 		}
 	}
-	if cmd := createCommand(`x ` + gateOption("C:/a b/gate")); len(cmd.Args) != 2 || cmd.Args[1] != "-gaze.gate=C:/a b/gate" {
+	if cmd := mustCreateCommand(t, `x `+gateOption("C:/a b/gate")); len(cmd.Args) != 2 || cmd.Args[1] != "-gaze.gate=C:/a b/gate" {
 		t.Errorf("a path with a space was split: %q", cmd.Args)
 	}
-	if createCommand("") != nil || createCommand(`"unclosed`) != nil {
-		t.Error("an invalid command was accepted")
+	for _, command := range []string{"", `"unclosed`, "make && make test"} {
+		if cmd, err := createCommand(command); cmd != nil || err == nil {
+			t.Errorf("%q: an invalid command was accepted", command)
+		}
 	}
+}
+
+// Windows paths keep their backslashes there; elsewhere backslashes escape as in sh.
+func TestCreateCommandBackslashes(t *testing.T) {
+	want := `C:\a\b`
+	if runtime.GOOS != "windows" {
+		want = "C:ab"
+	}
+	if cmd := mustCreateCommand(t, `x C:\a\b`); cmd.Args[1] != want {
+		t.Errorf("Args[1] = %q, want %q", cmd.Args[1], want)
+	}
+}
+
+// mustCreateCommand makes a command from a command line the test knows to be valid.
+func mustCreateCommand(t *testing.T, commandString string) *exec.Cmd {
+	t.Helper()
+	cmd, err := createCommand(commandString)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmd
 }
 
 // Stopping a command that has exited must do nothing.
 func TestTerminateExitedTree(t *testing.T) {
-	cmd := createCommand(helperCommand(t, filepath.Join(t.TempDir(), "log"), "a"))
+	cmd := mustCreateCommand(t, helperCommand(t, filepath.Join(t.TempDir(), "log"), "a"))
 	tree, err := startProcessTree(cmd)
 	if err != nil {
 		t.Fatal(err)

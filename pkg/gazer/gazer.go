@@ -213,7 +213,12 @@ func (g *Gazer) invoke(commandStringList []string, timeoutMills int64, logConfig
 		}
 		logCommandStart(logConfig, commandString, commandSize, i)
 
-		cmdResult := executeCommandOrTimeout(createCommand(commandString), timeoutMills, s)
+		cmd, err := createCommand(commandString)
+		if err != nil {
+			logger.NoticeObject(err)
+			break
+		}
+		cmdResult := executeCommandOrTimeout(cmd, timeoutMills, s)
 		elapsed := cmdResult.EndTime.UnixNano() - cmdResult.StartTime.UnixNano()
 		logCommandEnd(logConfig, commandString, elapsed/1_000_000)
 		if cmdResult.Err != nil {
