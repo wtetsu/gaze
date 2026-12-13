@@ -22,9 +22,9 @@ import (
 var version string
 
 const (
-	errTimeout      = "timeout must be more than 0"
-	errColor        = "color must be 0 or 1"
-	errMaxWatchDirs = "maxWatchDirs must be more than 0"
+	errTimeout      = "-t (timeout) must be greater than 0"
+	errColor        = "--color must be 0 or 1"
+	errMaxWatchDirs = "-w (maximum number of directories to watch) must be greater than 0"
 )
 
 func main() {
@@ -53,7 +53,7 @@ func main() {
 	err := validate(args)
 	if err != nil {
 		logger.Error("%s", err)
-		return
+		os.Exit(1)
 	}
 
 	appOptions := app.NewAppOptions(args.Timeout(), args.Restart(), args.MaxWatchDirs())
@@ -122,16 +122,9 @@ func validate(args *app.Args) error {
 	return nil
 }
 
-func usage1() string {
-	return `Usage: gaze [options] file(s)
+const usageLine = `Usage: gaze [options] <file or pattern>...`
 
-Options(excerpt):
-  -c <command>    Command(s) to run when files change.
-  -r              Restart mode: send SIGTERM to the running process before starting the next command.
-  -t <time_ms>    Timeout (ms): send SIGTERM to the running process after the specified time.
-  -h              Show help.
-
-Examples:
+const examples = `Examples:
   gaze .
   gaze main.go
   gaze a.rb b.rb
@@ -141,32 +134,36 @@ Examples:
   gaze -t 1000 complicated.py
 
 For more information: https://github.com/wtetsu/gaze`
+
+// usage1 is shown when no file is given.
+func usage1() string {
+	return usageLine + `
+
+Common options:
+  -c <command>    Command(s) to run when files change.
+  -r              Restart mode: stop the running command before starting it again.
+  -t <time_ms>    Timeout (ms): stop the command if it runs longer than this.
+  -h              Show all options.
+
+` + examples
 }
 
+// usage2 is the full help.
 func usage2() string {
-	return `Usage: gaze [options] file(s)
+	return usageLine + `
 
 Options:
   -c <command>    Command(s) to run when files change.
-  -r              Restart mode: send SIGTERM to the running process before starting the next command.
-  -t <time_ms>    Timeout (ms): send SIGTERM to the running process after the specified time.
+  -r              Restart mode: stop the running command before starting it again.
+  -t <time_ms>    Timeout (ms): stop the command if it runs longer than this.
   -w <num>        Maximum number of directories to watch (default: 10000, 100 on macOS).
   -f <file>       Path to a YAML configuration file.
   -v              Verbose mode: show additional information.
   -q              Quiet mode: suppress normal output.
   -y              Show the default YAML configuration.
   -h              Show help.
-  --color <mode>  Set color mode (0: plain, 1: colorful).
+  --color <mode>  Set color mode (0: plain, 1: colorful). NO_COLOR also turns colors off.
   --version       Show version information.
 
-Examples:
-  gaze .
-  gaze main.go
-  gaze a.rb b.rb
-  gaze -c make "**/*.c"
-  gaze -c "eslint {{file}}" "src/**/*.js"
-  gaze -r server.py
-  gaze -t 1000 complicated.py
-
-For more information: https://github.com/wtetsu/gaze`
+` + examples
 }

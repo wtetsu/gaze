@@ -1,27 +1,20 @@
-
 <p align="center">
   <img width="500" src="https://user-images.githubusercontent.com/515948/179385932-48ea38a3-3bbb-4f45-8d68-63dc076e757d.png" alt="gaze logo" />
 </p>
 
 <p align="center">
   <a href="https://github.com/wtetsu/gaze/actions?query=workflow%3ATest"><img src="https://github.com/wtetsu/gaze/workflows/Test/badge.svg" alt="Test" /></a>
-  <!-- <a href="https://qlty.sh/gh/wtetsu/projects/gaze"><img src="https://qlty.sh/gh/wtetsu/projects/gaze/maintainability.svg" alt="Maintainability" /></a> -->
   <a href="https://codecov.io/gh/wtetsu/gaze"><img src="https://codecov.io/gh/wtetsu/gaze/branch/master/graph/badge.svg" alt="codecov" /></a>
   <a href="https://pkg.go.dev/github.com/wtetsu/gaze"><img src="https://pkg.go.dev/badge/github.com/wtetsu/gaze.svg" alt="Go Reference"></a>
 </p>
 
-
-
-
 # 👁️Gaze: Save & Run
-
 
 Focus on your code, not commands!
 
 <img src="https://github.com/user-attachments/assets/a7be2e53-b516-419e-afea-735fa7bc095e" width="800px" />
 
-----
-
+---
 
 😵‍💫 Rerunning commands after each edit disrupts your flow.
 
@@ -35,7 +28,7 @@ Let Gaze handle it!
 
 ## Installation
 
-### Homebrew (macOS)
+### Homebrew (macOS, Linux)
 
 ```
 brew install gaze
@@ -44,7 +37,6 @@ brew install gaze
 Or, [download binary](https://github.com/wtetsu/gaze/releases) (macOS, Windows, Linux)
 
 ## Quick start
-
 
 Setting up Gaze is easy.
 
@@ -55,12 +47,9 @@ gaze .
 
 Then, open your favorite editor in another terminal and start editing!
 
-
 ```
 vi a.py
 ```
-
-
 
 ## Why Gaze? (Features)
 
@@ -70,7 +59,7 @@ Plenty of 'update-and-run' tools exist, but if you're coding, Gaze is the ideal 
 - ⚡ Lightning-fast response
 - 🌎 Language-agnostic, editor-agnostic
 - 🔧 Flexible configuration
-- 📝 Create-and-rename file actions handling
+- 📝 Also catches saves by editors that write a new file and rename it
 - 🚀 Optimal parallel handling
   - See also: [Parallel handling](/doc/parallel.md)
   - <img src="doc/img/p04.png" width="300">
@@ -93,15 +82,14 @@ flowchart LR
 2. **Gaze watches and runs** - Automatically executes tests, builds, linters, or data processing
 3. **Results feed back** - AI Agent reads the output and continues the cycle
 
+### Common AI + Gaze Patterns
 
-### Common AI + Gaze Patterns:
 - 🧪 **Test-driven development**: Auto-run tests as AI writes code
 - 📊 **Data pipeline**: Regenerate charts/reports when AI updates data
 - 🔨 **Build automation**: Rebuild projects as AI modifies source
 - 🚀 **Live development**: Restart servers when AI edits configs
 
 This combo is a game-changer for AI-assisted development! 🚀
-
 
 # How to use
 
@@ -111,7 +99,7 @@ Gaze prioritizes ease of use with its simple invocation.
 gaze .
 ```
 
-Then, switch to another terminal and run `vi a.py`. Gaze executes a.py in response to your file modifications.
+Then, switch to another terminal and run `vi a.py`. Gaze runs a.py each time you save it.
 
 ---
 
@@ -123,7 +111,7 @@ gaze a.py
 
 ---
 
-Specify files using pattern matching (\*, \*\*, ?, {, })
+Specify files using pattern matching (`*`, `**`, `?`, `[...]`, `{a,b}`). Quote patterns so that your shell does not expand them.
 
 ```
 gaze "*.py"
@@ -139,7 +127,7 @@ gaze "{aaa,bbb}/*.{rb,py}"
 
 ---
 
-Specify a custom command by `-c` option.
+Specify a custom command with the `-c` option.
 
 ```
 gaze "src/**/*.js" -c "eslint {{file}}"
@@ -153,7 +141,7 @@ gaze "*.c" -c "sh -c 'make && ./a.out'"
 
 ---
 
-Kill the previous process before launching a new process. This is useful if you are writing a server.
+Restart mode: stop the running command before starting it again. This is useful if you are writing a server.
 
 ```
 gaze -r server.py
@@ -161,7 +149,7 @@ gaze -r server.py
 
 ---
 
-Kill a running process after 1000(ms). This is useful if you love infinite loops.
+Stop a command that runs longer than 1000 ms. This is useful if you love infinite loops.
 
 ```
 gaze -t 1000 complicated.py
@@ -191,7 +179,6 @@ hello, world!
 
 Gaze will not execute subsequent commands if a command exits with a non-zero status.
 
-
 ```
 [gcc a.cpp -o a.out](1/3)
 a.cpp: In function 'int main()':
@@ -204,12 +191,13 @@ a.cpp:5:28: error: expected ';' before '}' token
 exit status 1
 ```
 
+When Gaze stops a command (restart, timeout or exit), it also stops the processes the command started. On Linux and macOS, it sends SIGTERM, then SIGKILL to whatever is still running 2 seconds later. On Windows, it terminates them.
+
 ### Configuration
 
 Gaze is language-agnostic.
 
-For convenience, it provides helpful default configurations for a variety of popular languages (e.g., Go, Python, Ruby, JavaScript, Rust, etc.).
-
+For convenience, it provides default configurations for a variety of popular languages (e.g., Go, Python, Ruby, JavaScript, Rust).
 
 ```
 gaze a.py
@@ -223,10 +211,9 @@ commands:
   cmd: python "{{file}}"
 ```
 
-
+Each entry of `commands` matches files by extension (`ext`), by a regular expression on the file path (`re`), or by both. The first entry that matches is used.
 
 You can view the default YAML configuration using `gaze -y`.
-
 
 <details>
 <summary>⚙️The default configuration</summary>
@@ -279,7 +266,6 @@ log:
 
 To customize your configuration, create your own configuration file:
 
-
 ```
 gaze -y > ~/.gaze.yml
 vi ~/.gaze.yml
@@ -287,31 +273,27 @@ vi ~/.gaze.yml
 
 Gaze searches for a configuration file in the following order:
 
-1. A file specified by -f option
-1. ~/.config/gaze/gaze.yml
-1. ~/.gaze.yml
-1. (Default)
+1. A file specified by the `-f` option
+1. `~/.config/gaze/gaze.yml` (or `gaze.yaml`)
+1. `~/.gaze.yml` (or `.gaze.yaml`)
+1. The default configuration
 
-
-
-
-
-### Options:
+### Options
 
 ```
-Usage: gaze [options] file(s)
+Usage: gaze [options] <file or pattern>...
 
 Options:
   -c <command>    Command(s) to run when files change.
-  -r              Restart mode: send SIGTERM to the running process before starting the next command.
-  -t <time_ms>    Timeout (ms): send SIGTERM to the running process after the specified time.
+  -r              Restart mode: stop the running command before starting it again.
+  -t <time_ms>    Timeout (ms): stop the command if it runs longer than this.
   -w <num>        Maximum number of directories to watch (default: 10000, 100 on macOS).
   -f <file>       Path to a YAML configuration file.
   -v              Verbose mode: show additional information.
   -q              Quiet mode: suppress normal output.
   -y              Show the default YAML configuration.
   -h              Show help.
-  --color <mode>  Set color mode (0: plain, 1: colorful).
+  --color <mode>  Set color mode (0: plain, 1: colorful). NO_COLOR also turns colors off.
   --version       Show version information.
 
 Examples:
@@ -328,23 +310,27 @@ For more information: https://github.com/wtetsu/gaze
 
 ### Command format
 
-You can use [Mustache](<https://en.wikipedia.org/wiki/Mustache_(template_system)>) templates in your commands.
+You can use [Mustache](<https://en.wikipedia.org/wiki/Mustache_(template_system)>) templates in your commands. Paths use forward slashes (`/`) on every OS.
 
 ```
 gaze -c "echo {{file}} {{ext}} {{abs}}" .
 ```
 
-| Parameter | Example                   |
-| --------- | ------------------------- |
-| {{file}}  | src/mod1/main.py          |
-| {{ext}}   | .py                       |
-| {{base}}  | main.py                   |
-| {{base0}} | main                      |
-| {{dir}}   | src/mod1                  |
-| {{abs}}   | /my/proj/src/mod1/main.py |
+| Parameter   | Example (src/mod1/main.test.py) | Description                                  |
+| ----------- | ------------------------------- | -------------------------------------------- |
+| `{{file}}`  | src/mod1/main.test.py           | The file path                                |
+| `{{ext}}`   | .py                             | The extension                                |
+| `{{base}}`  | main.test.py                    | The file name                                |
+| `{{base0}}` | main                            | The file name up to the first dot            |
+| `{{base1}}` | main.test                       | The file name up to the second dot           |
+| `{{base2}}` | main.test.py                    | The file name up to the third dot            |
+| `{{dir}}`   | src/mod1                        | The directory                                |
+| `{{abs}}`   | /my/proj/src/mod1/main.test.py  | The absolute path                            |
+
+The `log` section of the configuration uses `{{command}}`, `{{step}}` (such as `(1/3)`) and `{{elapsed_ms}}`.
 
 
 # Third-party data
 
 - Great Go libraries
-  - See [go.mod](https://github.com/wtetsu/gaze/blob/master/go.mod) and [license.zip](https://github.com/wtetsu/gaze/releases)
+  - See [go.mod](https://github.com/wtetsu/gaze/blob/master/go.mod) and license.zip in [the releases](https://github.com/wtetsu/gaze/releases)
