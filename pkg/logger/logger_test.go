@@ -10,11 +10,10 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-
-	"github.com/fatih/color"
 )
 
 func Test(t *testing.T) {
@@ -143,32 +142,122 @@ func TestErrorWritesOnlyToStderr(t *testing.T) {
 		if out.stdout != "" {
 			t.Errorf("prevCount=%d: Error() wrote to stdout: %q", c.prevCount, out.stdout)
 		}
-		if out.colorError != "" {
-			t.Errorf("prevCount=%d: Error() wrote to color.Error in plain mode: %q", c.prevCount, out.colorError)
-		}
 		if out.stderr != c.wantStderr {
 			t.Errorf("prevCount=%d: stderr = %q, want %q", c.prevCount, out.stderr, c.wantStderr)
 		}
 	}
 }
 
-// In colorful mode, Error() must write everything, including the line breaks, to color.Error.
-func TestColorfulErrorWritesOnlyToColorError(t *testing.T) {
+// In colorful mode, Error() must write everything, including the line breaks, to stderr.
+func TestColorfulErrorWritesOnlyToStderr(t *testing.T) {
 	saveState(t)
 	Colorful()
 	Level(NORMAL)
+	colorOut, colorErr = true, true
 
 	count = 1 // after other logs: a blank separator line first
 	out := captureOutput(t, func() { Error("boom") })
 	if out.stdout != "" {
 		t.Errorf("Error() wrote to stdout: %q", out.stdout)
 	}
-	if out.stderr != "" {
-		t.Errorf("Error() wrote to os.Stderr instead of color.Error: %q", out.stderr)
+	if want := "\n\x1b[31mboom\x1b[0m\n"; out.stderr != want {
+		t.Errorf("stderr = %q, want %q", out.stderr, want)
 	}
-	// The message itself may be wrapped in color codes.
-	if !strings.HasPrefix(out.colorError, "\n") || !strings.Contains(out.colorError, "boom") || !strings.HasSuffix(out.colorError, "\n") {
-		t.Errorf("color.Error = %q, want a blank line, the message and a line break", out.colorError)
+}
+
+// Each kind of log has its color, and the line break comes after the color is reset.
+func TestColorCodes(t *testing.T) {
+	saveState(t)
+	Level(DEBUG)
+	Colorful()
+	colorOut, colorErr = true, true
+	count = 0
+	var stdout, stderr bytes.Buffer
+	restore := Redirect(&stdout, &stderr)
+	Info("i %d", 1)
+	Notice("n")
+	Debug("d")
+	Error("e")
+	restore()
+
+	if got, want := stdout.String(), "\x1b[96mi 1\x1b[0m\n\x1b[36mn\x1b[0m\n\x1b[95md\x1b[0m\n"; got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+	if got, want := stderr.String(), "\n\x1b[31me\x1b[0m\n"; got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
+	}
+}
+
+// Colors need both Colorful() and a stream that shows them, and each stream is decided on its own.
+func TestColorsOnlyWhereShown(t *testing.T) {
+	saveState(t)
+	Level(NORMAL)
+	cases := []struct {
+		colorful           bool
+		colorOut, colorErr bool
+		wantOut, wantErr   string
+	}{
+		{true, false, true, "n\n", "\n\x1b[31me\x1b[0m\n"},
+		{true, true, false, "\x1b[36mn\x1b[0m\n", "\ne\n"},
+		{false, true, true, "n\n", "\ne\n"},
+	}
+	for _, c := range cases {
+		if c.colorful {
+			Colorful()
+		} else {
+			Plain()
+		}
+		colorOut, colorErr = c.colorOut, c.colorErr
+		count = 0
+		var stdout, stderr bytes.Buffer
+		restore := Redirect(&stdout, &stderr)
+		Notice("n")
+		Error("e")
+		restore()
+		if stdout.String() != c.wantOut || stderr.String() != c.wantErr {
+			t.Errorf("%+v: stdout = %q, stderr = %q", c, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestColorDisabledByEnv(t *testing.T) {
+	cases := []struct {
+		noColor, term string
+		want          bool
+	}{
+		{"", "xterm-256color", false},
+		{"", "", false},
+		{"1", "xterm-256color", true},
+		{"0", "", true}, // any value counts (https://no-color.org/)
+		{"", "dumb", true},
+	}
+	for _, c := range cases {
+		t.Setenv("NO_COLOR", c.noColor)
+		t.Setenv("TERM", c.term)
+		if got := colorDisabledByEnv(); got != c.want {
+			t.Errorf("NO_COLOR=%q TERM=%q: got %v, want %v", c.noColor, c.term, got, c.want)
+		}
+	}
+}
+
+// Pipes and files are not terminals.
+func TestNoColorForPipesAndFiles(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	if enableColor(w) {
+		t.Error("a pipe was taken for a terminal")
+	}
+
+	f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if enableColor(f) {
+		t.Error("a file was taken for a terminal")
 	}
 }
 
@@ -178,25 +267,26 @@ func saveState(t *testing.T) {
 	prevLevel := logLevel.Load()
 	mutex.Lock()
 	prevCount, prevColorful, prevOut, prevErr := count, colorful, redirectOut, redirectErr
+	prevColorOut, prevColorErr := colorOut, colorErr
 	mutex.Unlock()
 	t.Cleanup(func() {
 		logLevel.Store(prevLevel)
 		mutex.Lock()
 		count, colorful, redirectOut, redirectErr = prevCount, prevColorful, prevOut, prevErr
+		colorOut, colorErr = prevColorOut, prevColorErr
 		mutex.Unlock()
 	})
 }
 
 type capturedOutput struct {
-	stdout     string
-	stderr     string
-	colorError string
+	stdout string
+	stderr string
 }
 
-// captureOutput runs f with os.Stdout, os.Stderr and color.Error redirected, and returns what f wrote to each.
+// captureOutput runs f with os.Stdout and os.Stderr redirected, and returns what f wrote to each.
 func captureOutput(t *testing.T, f func()) capturedOutput {
 	t.Helper()
-	targets := []*string{new(string), new(string), new(string)}
+	targets := []*string{new(string), new(string)}
 	writers := make([]*os.File, len(targets))
 	done := make(chan error, len(targets))
 	for i, target := range targets {
@@ -213,11 +303,11 @@ func captureOutput(t *testing.T, f func()) capturedOutput {
 		}()
 	}
 
-	origOut, origErr, origColorError := os.Stdout, os.Stderr, color.Error
-	os.Stdout, os.Stderr, color.Error = writers[0], writers[1], writers[2]
+	origOut, origErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = writers[0], writers[1]
 	func() {
 		defer func() {
-			os.Stdout, os.Stderr, color.Error = origOut, origErr, origColorError
+			os.Stdout, os.Stderr = origOut, origErr
 			for _, w := range writers {
 				_ = w.Close() // ends ReadAll
 			}
@@ -230,5 +320,5 @@ func captureOutput(t *testing.T, f func()) capturedOutput {
 			t.Fatal(err)
 		}
 	}
-	return capturedOutput{stdout: *targets[0], stderr: *targets[1], colorError: *targets[2]}
+	return capturedOutput{stdout: *targets[0], stderr: *targets[1]}
 }

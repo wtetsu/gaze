@@ -10,7 +10,6 @@ linters:
         - fmt.Fprint
         - fmt.Fprintf
         - fmt.Fprintln
-        - (*github.com/fatih/color.Color).Fprintf
         # frees a handle: nothing to do when it fails
         - golang.org/x/sys/windows.CloseHandle
 

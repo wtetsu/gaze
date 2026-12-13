@@ -12,8 +12,6 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
-
-	"github.com/fatih/color"
 )
 
 // Log level.
@@ -32,11 +30,11 @@ func init() {
 	logLevel.Store(NORMAL)
 }
 
-var (
-	infoColor   = color.New(color.FgHiCyan)
-	noticeColor = color.New(color.FgCyan)
-	debugColor  = color.New(color.FgHiMagenta)
-	errorColor  = color.New(color.FgRed)
+const (
+	infoColor   = hiCyan
+	noticeColor = cyan
+	debugColor  = hiMagenta
+	errorColor  = red
 )
 
 // The variables below are guarded by mutex.
@@ -46,6 +44,11 @@ var (
 	colorful    bool // set by Colorful() and Plain()
 	redirectOut io.Writer
 	redirectErr io.Writer
+
+	// Whether the standard output and error show colors, decided once at start. Colors are used
+	// only where Colorful() asks for them and the stream can show them.
+	colorOut = colorSupported(os.Stdout)
+	colorErr = colorSupported(os.Stderr)
 )
 
 // Level sets a new log level.
@@ -69,7 +72,7 @@ func Plain() {
 
 // Redirect sends the logs to stdout and stderr instead of the standard output and error (a nil
 // writer leaves that side alone), until restore is called. It is meant for tests, and wins over
-// Colorful() and Plain().
+// Colorful() and Plain(). Colors still follow the standard output and error.
 func Redirect(stdout io.Writer, stderr io.Writer) (restore func()) {
 	mutex.Lock()
 	defer mutex.Unlock()
@@ -94,14 +97,10 @@ func output(toStderr bool) io.Writer {
 	switch {
 	case toStderr && redirectErr != nil:
 		return redirectErr
-	case toStderr && colorful:
-		return color.Error
 	case toStderr:
 		return os.Stderr
 	case redirectOut != nil:
 		return redirectOut
-	case colorful:
-		return color.Output
 	default:
 		return os.Stdout
 	}
@@ -109,7 +108,7 @@ func output(toStderr bool) io.Writer {
 
 // write writes one log when the log level is at least minLevel. With blank, a blank line comes
 // first, except before the very first log.
-func write(minLevel int32, toStderr bool, blank bool, c *color.Color, format string, a []any) {
+func write(minLevel int32, toStderr bool, blank bool, color string, format string, a []any) {
 	if logLevel.Load() < minLevel {
 		return
 	}
@@ -119,8 +118,8 @@ func write(minLevel int32, toStderr bool, blank bool, c *color.Color, format str
 	if blank && count > 0 {
 		fmt.Fprintln(w)
 	}
-	if colorful {
-		c.Fprintf(w, format, a...)
+	if colorful && (toStderr && colorErr || !toStderr && colorOut) {
+		fmt.Fprintf(w, "\x1b[%sm%s\x1b[0m", color, fmt.Sprintf(format, a...))
 	} else {
 		fmt.Fprintf(w, format, a...)
 	}
