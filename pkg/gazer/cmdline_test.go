@@ -31,6 +31,10 @@ func TestSplitCommandLine(t *testing.T) {
 		{`echo "a;b|c&d<e>f" 'g;h'`, []string{"echo", "a;b|c&d<e>f", "g;h"}},
 		{`foo=bar cmd`, []string{"foo=bar", "cmd"}},
 		{`'C:\a b\c'`, []string{`C:\a b\c`}},
+		{`python "日本語 ファイル.py" ü`, []string{"python", "日本語 ファイル.py", "ü"}},
+		{`echo 'ε"λ' 表`, []string{"echo", `ε"λ`, "表"}},
+		{"a b\r\n", []string{"a", "b"}},
+		{"a\r\nb", []string{"a", "b"}},
 	}
 	for _, c := range cases {
 		for _, backslashEscapes := range []bool{true, false} {
